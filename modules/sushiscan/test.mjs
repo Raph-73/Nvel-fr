@@ -242,17 +242,18 @@ test("Sushi Scan discovery, search, details, chapters and images match expected.
   assert.equal(typeof module.extractResources, "undefined", "sushiscan must not expose resources");
 });
 
-test("Sushi Scan resolves protected covers through MangaDex matching and Kitsu images", async () => {
+test("Sushi Scan resolves protected covers through MangaDex matching and fallback cover sources", async () => {
   const fixtures = await loadFixtures();
   const kitsuId = "12345";
   const expectedCover = `https://media.kitsu.app/manga/poster_images/${kitsuId}/large.jpg`;
+  const mangaUpdatesCover = "https://cdn.mangaupdates.com/image/i987654.jpg";
   const fallbackPoster = "https://raw.githubusercontent.com/Raph-73/Nvel-fr/main/modules/sushiscan/icon.png";
   const calls = [];
   const sushiRouter = router(fixtures);
   const module = await load(async (url, headers, method, body, options) => {
     const parsed = new URL(url);
     if (parsed.hostname === "api.mangadex.org") {
-      calls.push({ host: parsed.hostname, url, headers, method, options });
+      calls.push({ host: parsed.hostname, url, headers, method, body, options });
       if (parsed.pathname !== "/manga") return response(JSON.stringify({ result: "error" }), 404);
       const title = parsed.searchParams.get("title") || "";
       if (/^\s*Fixture Aurore\s*$/i.test(title)) {
@@ -273,7 +274,7 @@ test("Sushi Scan resolves protected covers through MangaDex matching and Kitsu i
       return response(JSON.stringify({ result: "ok", data: [] }));
     }
     if (parsed.hostname === "kitsu.io") {
-      calls.push({ host: parsed.hostname, url, headers, method, options });
+      calls.push({ host: parsed.hostname, url, headers, method, body, options });
       if (parsed.pathname !== "/api/edge/manga") return response(JSON.stringify({ errors: [] }), 404);
       if (parsed.searchParams.has("filter[id]")) {
         const ids = String(parsed.searchParams.get("filter[id]") || "").split(",");
@@ -291,6 +292,43 @@ test("Sushi Scan resolves protected covers through MangaDex matching and Kitsu i
       }
       return response(JSON.stringify({ data: [] }));
     }
+    if (parsed.hostname === "api.mangaupdates.com") {
+      calls.push({ host: parsed.hostname, url, headers, method, body, options });
+      assert.equal(method, "POST");
+      assert.equal(parsed.pathname, "/v1/series/search");
+      const payload = JSON.parse(String(body || "{}"));
+      const search = String(payload.search || "");
+      if (/^\s*Fixture Boreal\s*$/i.test(search)) {
+        return response(JSON.stringify({
+          results: [{
+            record: {
+              series_id: "987654",
+              title: "Fixture Boreal",
+              image: { url: { original: mangaUpdatesCover } },
+            },
+          }],
+        }));
+      }
+      return response(JSON.stringify({ results: [] }));
+    }
+    if (parsed.hostname === "graphql.anilist.co") {
+      calls.push({ host: parsed.hostname, url, headers, method, body, options });
+      assert.equal(method, "POST");
+      const payload = JSON.parse(String(body || "{}"));
+      assert.ok(payload.query);
+      return response(JSON.stringify({ data: { Page: { media: [] } } }));
+    }
+    if (parsed.hostname === "books.google.com") {
+      calls.push({ host: parsed.hostname, url, headers, method, body, options });
+      assert.equal(method, "GET");
+      assert.equal(parsed.pathname, "/books/feeds/volumes");
+      return response("<feed xmlns='http://www.w3.org/2005/Atom'></feed>");
+    }
+    if (["marvel.fandom.com", "dc.fandom.com", "imagecomics.fandom.com", "comics.fandom.com"].includes(parsed.hostname)) {
+      calls.push({ host: parsed.hostname, url, headers, method, body, options });
+      assert.equal(method, "GET");
+      return response(JSON.stringify({ query: { pages: {} } }));
+    }
     return sushiRouter(url, headers, method, body, options);
   });
 
@@ -298,22 +336,43 @@ test("Sushi Scan resolves protected covers through MangaDex matching and Kitsu i
   const items = home.sections[0].items;
   const aurore = items.find((item) => item.id === "fixture-aurore");
   const boreal = items.find((item) => item.id === "fixture-boreal");
+  const badge = items.find((item) => item.id === "fixture-badge");
   assert.equal(aurore.image, expectedCover);
   assert.equal(aurore.cover, expectedCover);
   assert.equal(aurore.posterUrl, expectedCover);
   assert.equal(aurore.thumbnail, expectedCover);
-  assert.equal(boreal.image, fallbackPoster, "a confirmed miss uses the unprotected fallback poster");
+  assert.equal(boreal.image, mangaUpdatesCover, "a MangaDex/Kitsu miss takes the verified MangaUpdates cover");
+  assert.equal(badge.image, fallbackPoster, "an unresolved title keeps the unprotected fallback poster");
   assert.ok(calls.some((call) => call.host === "api.mangadex.org"));
   assert.ok(calls.some((call) => call.host === "kitsu.io" && call.url.includes("filter%5Bid%5D=")));
+  assert.ok(calls.some((call) => call.host === "api.mangaupdates.com" && call.method === "POST"));
+  assert.ok(calls.some((call) => call.host === "graphql.anilist.co" && call.method === "POST"));
   for (const call of calls) {
-    assert.equal(call.method, "GET");
     assert.ok(!("User-Agent" in call.headers), "User-Agent must not be set on fetchv2");
     assert.equal(call.options.followRedirects, false);
     const parsed = new URL(call.url);
     assert.equal(parsed.protocol, "https:");
     if (call.host === "api.mangadex.org") {
+      assert.equal(call.method, "GET");
       assert.deepEqual(parsed.searchParams.getAll("contentRating[]"), ["safe", "suggestive", "erotica"]);
       assert.equal(parsed.searchParams.get("order[relevance]"), "desc");
+    } else if (call.host === "kitsu.io") {
+      assert.equal(call.method, "GET");
+    } else if (call.host === "api.mangaupdates.com") {
+      assert.equal(call.method, "POST");
+      assert.equal(call.headers["Content-Type"], "application/json");
+      assert.equal(JSON.parse(String(call.body)).perpage, 5);
+    } else if (call.host === "graphql.anilist.co") {
+      assert.equal(call.method, "POST");
+      assert.equal(call.headers["Content-Type"], "application/json");
+    } else if (call.host === "books.google.com") {
+      assert.equal(call.method, "GET");
+      assert.equal(parsed.searchParams.get("max-results"), "10");
+      assert.equal(call.options.responseClass, "html");
+    } else if (["marvel.fandom.com", "dc.fandom.com", "imagecomics.fandom.com", "comics.fandom.com"].includes(call.host)) {
+      assert.equal(call.method, "GET");
+      assert.equal(parsed.searchParams.get("action"), "query");
+      assert.equal(parsed.searchParams.get("prop"), "pageimages");
     }
   }
   const details = await module.extractDetails("fixture-aurore");
@@ -322,6 +381,40 @@ test("Sushi Scan resolves protected covers through MangaDex matching and Kitsu i
   assert.ok(chapters.length > 0);
   assert.equal(chapters[0].coverUrl, expectedCover);
   assert.equal(chapters[0].manga.cover, expectedCover);
+});
+
+test("Sushi Scan comic entries use Google Books covers without manga lookups", async () => {
+  const fixtures = await loadFixtures();
+  const comicDetails = fixtures.details
+    .replaceAll("Fixture Aurore", "Fixture Comic")
+    .replace("<td>Type</td><td>Manga</td>", "<td>Type</td><td>Comics</td>");
+  const feed = "<?xml version='1.0' encoding='UTF-8'?><feed xmlns='http://www.w3.org/2005/Atom'><entry><title type='text'>Fixture Comic - La fin des temps</title><link rel='http://schemas.google.com/books/2008/thumbnail' type='image/x-unknown' href='http://books.google.com/books/content?id=AbCdEf123456&amp;printsec=frontcover&amp;img=1&amp;zoom=5&amp;source=gbs_gdata'/></entry></feed>";
+  const expectedCover = "https://books.google.com/books/content?id=AbCdEf123456&printsec=frontcover&img=1&zoom=1";
+  const calls = [];
+  const module = await load(async (url, headers, method, body, options) => {
+    const parsed = new URL(url);
+    if (parsed.hostname === "sushiscan.net") {
+      assert.equal(parsed.pathname, "/catalogue/fixture-comic/");
+      return response(comicDetails);
+    }
+    calls.push({ host: parsed.hostname, url, headers, method, options });
+    if (parsed.hostname === "books.google.com") return response(feed);
+    throw new Error(`Unexpected URL: ${url}`);
+  });
+  const details = await module.extractDetails("fixture-comic");
+  assert.equal(details.title, "Fixture Comic");
+  assert.equal(details.image, expectedCover);
+  assert.equal(details.cover, expectedCover);
+  assert.equal(details.posterUrl, expectedCover);
+  assert.ok(calls.length > 0);
+  assert.ok(calls.every((call) => call.host === "books.google.com"), "comics must not query manga databases");
+  assert.ok(calls.every((call) => call.method === "GET"));
+  assert.ok(calls.every((call) => !("User-Agent" in call.headers)));
+  assert.equal(calls[0].options.responseClass, "html");
+  assert.equal(calls[0].options.followRedirects, false);
+  const feedURL = new URL(calls[0].url);
+  assert.equal(feedURL.pathname, "/books/feeds/volumes");
+  assert.equal(feedURL.searchParams.get("q"), "Fixture Comic");
 });
 
 test("Sushi Scan rejects unsafe, empty, foreign and invalid inputs", async () => {
@@ -411,6 +504,13 @@ test("Sushi Scan manifest pins the entry and a valid neutral PNG icon", async ()
   assert.ok(manifest.allowedHosts.includes("kitsu.io"), "cover lookup host must be allowed");
   assert.ok(manifest.allowedHosts.includes("media.kitsu.app"), "cover image host must be allowed");
   assert.ok(manifest.allowedHosts.includes("raw.githubusercontent.com"), "fallback poster host must be allowed");
+  for (const host of [
+    "api.mangaupdates.com", "books.google.com", "cdn.mangaupdates.com", "graphql.anilist.co", "s4.anilist.co",
+    "marvel.fandom.com", "dc.fandom.com", "imagecomics.fandom.com", "comics.fandom.com",
+    "static.wikia.nocookie.net",
+  ]) {
+    assert.ok(manifest.allowedHosts.includes(host), `${host} must be allowed`);
+  }
   assert.equal(manifest.entry.sha256, sha256(entry));
   assert.equal(manifest.icon.path, "modules/sushiscan/icon.png");
   assert.equal(manifest.icon.sha256, sha256(icon));
