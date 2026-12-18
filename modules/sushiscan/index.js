@@ -17,8 +17,22 @@
   const IMAGE_USER_AGENT = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36";
   const WORDPRESS_THUMBNAIL_SUFFIX = /-\d{1,5}x\d{1,5}(?=\.[a-z0-9]{2,5}$)/i;
   // Library and Continue Reading rows always need a renderable poster, even
-  // when a listing card has no usable image. This is the site's own logo file.
-  const DEFAULT_POSTER_URL = `${BASE_URL}/wp-content/uploads/sushiscanlogo.webp`;
+  // when a listing card has no usable image. Sushi Scan's own logo file is
+  // hotlink-protected like its covers, so use the module icon from GitHub.
+  const DEFAULT_POSTER_URL = "https://raw.githubusercontent.com/Raph-73/Nvel-fr/main/modules/sushiscan/icon.png";
+  // Sushi Scan covers are hotlink-protected (no Referer reaches them from the
+  // library). MangaDex exposes public cover art on a host that accepts plain
+  // HTTPS image requests, so use it as the cover source without a proxy.
+  const MANGA_DEX_API = "https://api.mangadex.org/manga";
+  const MANGA_DEX_COVER_BASE = "https://uploads.mangadex.org/covers";
+  const COVER_REQUEST_SPACING_MS = 240;
+  const COVER_MAX_FAILURES = 2;
+  const COVER_RESULTS_LIMIT = 10;
+  const COVER_CACHE_LIMIT = 400;
+  const COVER_REJECT_PATTERN = /\b(?:doujinshi|anthology|fan colored|official colored|colored|oneshot|one shot|pre serialization|spin off|spinoff|gaiden|prototype)\b/i;
+  const coverCache = new Map();
+  const coverInFlight = new Map();
+  let lastCoverRequestAt = 0;
   const DEFAULT_HEADERS = {
     Accept: "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
     "Accept-Language": "fr-FR,fr;q=0.9,en;q=0.5",
@@ -181,13 +195,37 @@
     return coverURL(value, base) || DEFAULT_POSTER_URL;
   }
 
+  function externalCoverURL(value) {
+    if (typeof value !== "string") return "";
+    try {
+      const url = new URL(decodeEntities(value).trim());
+      if (url.protocol !== "https:") return "";
+      const host = url.hostname.toLowerCase();
+      if (host === "uploads.mangadex.org") {
+        if (!/^\/covers\/[0-9a-f-]{36}\/[A-Za-z0-9][A-Za-z0-9._-]{0,180}\.512\.jpg$/.test(url.pathname)) return "";
+        url.search = "";
+        url.hash = "";
+        return url.href;
+      }
+      if (host === "raw.githubusercontent.com") {
+        if (url.pathname !== "/Raph-73/Nvel-fr/main/modules/sushiscan/icon.png") return "";
+        url.search = "";
+        url.hash = "";
+        return url.href;
+      }
+      return "";
+    } catch (_) {
+      return "";
+    }
+  }
+
   // Reader/library screens in the app do not all read the same cover key.
   // Official page-image modules expose "image"; some library surfaces probe
   // "thumbnail"/"cover". Every alias carries the exact same absolute HTTPS
   // URL so any of those lookups renders the real poster. Re-sanitizing here
   // guarantees no caller can leak a query string into a list view.
   function posterFields(value) {
-    const image = coverOrDefault(value);
+    const image = externalCoverURL(value) || coverOrDefault(value);
     return {
       image,
       imageUrl: image,
@@ -203,6 +241,209 @@
       posterUrl: image,
       posterURL: image,
     };
+  }
+
+  function coverQueryTitles(value) {
+    let title = cleanText(value);
+    title = title
+      .replace(/\s*[–—:-]\s*(?:perfect edition|edition deluxe|deluxe|official colored|colored|perfect)\s*$/i, "")
+      .replace(/\s+(?:volume|vol\.?|tome)\s*\d+\s*$/i, "")
+      .trim();
+    const queries = [];
+    if (title) queries.push(title.slice(0, 120));
+    const base = title.split(/\s*[–—:]\s*|\s+-\s+/)[0].trim();
+    if (base && base.length >= 3 && base !== title) queries.push(base.slice(0, 120));
+    return [...new Set(queries)];
+  }
+
+  function pickMangaDexCover(data, query) {
+    const queryFolded = fold(query);
+    const rows = data && Array.isArray(data.data) ? data.data : [];
+    let bestURL = "";
+    let bestScore = 0;
+    if (!queryFolded) return "";
+    for (const manga of rows) {
+      if (!manga || typeof manga !== "object") continue;
+      const attributes = manga.attributes && typeof manga.attributes === "object" ? manga.attributes : {};
+      const primary = attributes.title && typeof attributes.title === "object" ? attributes.title : {};
+      const alternatives = Array.isArray(attributes.altTitles) ? attributes.altTitles : [];
+      const names = [];
+      for (const [lang, name] of Object.entries(primary)) {
+        if (typeof name === "string" && name.trim()) names.push({ name, primary: true, lang });
+      }
+      for (const entry of alternatives) {
+        if (!entry || typeof entry !== "object") continue;
+        for (const [lang, name] of Object.entries(entry)) {
+          if (typeof name === "string" && name.trim()) names.push({ name, primary: false, lang });
+        }
+      }
+      let score = 0;
+      for (const { name, primary: isPrimary, lang } of names) {
+        if (COVER_REJECT_PATTERN.test(name)) continue;
+        const folded = fold(name);
+        if (!folded) continue;
+        let current = 0;
+        if (folded === queryFolded) current = isPrimary ? 100 : 92;
+        else if (queryFolded.length >= 4 && folded.startsWith(`${queryFolded} `)) current = isPrimary ? 72 : 62;
+        if (!current) continue;
+        if (lang === "fr" || lang === "en") current += 2;
+        if (current > score) score = current;
+      }
+      if (score < 60) continue;
+      const relation = (Array.isArray(manga.relationships) ? manga.relationships : [])
+        .find((item) => item && item.type === "cover_art" && item.attributes && typeof item.attributes.fileName === "string");
+      if (!relation) continue;
+      const id = String(manga.id || "").toLowerCase();
+      const fileName = relation.attributes.fileName.trim();
+      if (!/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/.test(id)) continue;
+      if (!/^[A-Za-z0-9][A-Za-z0-9._-]{0,140}\.(?:jpe?g|png|webp)$/i.test(fileName)) continue;
+      const candidate = externalCoverURL(`${MANGA_DEX_COVER_BASE}/${id}/${fileName}.512.jpg`);
+      if (!candidate) continue;
+      if (score > bestScore) {
+        bestScore = score;
+        bestURL = candidate;
+      }
+    }
+    return bestURL;
+  }
+
+  function coverRequestURL(query) {
+    const params = new URLSearchParams();
+    params.set("title", query);
+    params.set("limit", String(COVER_RESULTS_LIMIT));
+    params.append("includes[]", "cover_art");
+    params.append("contentRating[]", "safe");
+    params.append("contentRating[]", "suggestive");
+    params.append("contentRating[]", "erotica");
+    params.set("order[relevance]", "desc");
+    return `${MANGA_DEX_API}?${params.toString()}`;
+  }
+
+  async function responseJSON(response) {
+    if (!response) return null;
+    if (typeof response.json === "function") {
+      try {
+        const value = await response.json();
+        if (value && typeof value === "object") return value;
+      } catch (_) {}
+    }
+    const body = await responseBody(response);
+    if (body && typeof body === "object") return body;
+    if (typeof body !== "string" || !body.trim()) return null;
+    try {
+      return JSON.parse(body);
+    } catch (_) {
+      return null;
+    }
+  }
+
+  async function requestMangaDexJSON(url) {
+    if (typeof globalThis.fetchv2 !== "function") throw new Error("Sushi Scan requires the fetchv2 bridge.");
+    const response = await globalThis.fetchv2(
+      url,
+      { Accept: "application/json" },
+      "GET",
+      null,
+      { followRedirects: false, maxBytesHint: 512 * 1024, responseClass: "json" },
+    );
+    const status = Number(response && response.status) || 0;
+    if (!response || response.bodyDropped) throw new Error("MangaDex cover lookup exceeded the module limit.");
+    if (response.ok === false || (status && (status < 200 || status >= 300))) {
+      throw new Error(`MangaDex cover lookup failed with HTTP ${status || "error"}.`);
+    }
+    const finalURL = typeof response.finalUrl === "string" ? response.finalUrl : "";
+    if (finalURL) {
+      let host = "";
+      try {
+        const parsed = new URL(finalURL);
+        if (parsed.protocol === "https:") host = parsed.hostname.toLowerCase();
+      } catch (_) {}
+      if (host !== "api.mangadex.org" && host !== "uploads.mangadex.org") {
+        throw new Error("MangaDex cover lookup redirected to an unapproved host.");
+      }
+    }
+    const data = await responseJSON(response);
+    if (!data || typeof data !== "object") throw new Error("MangaDex cover lookup returned malformed JSON.");
+    return data;
+  }
+
+  async function waitForCoverSlot() {
+    const wait = lastCoverRequestAt + COVER_REQUEST_SPACING_MS - Date.now();
+    if (wait > 0) await sleep(wait);
+    lastCoverRequestAt = Date.now();
+  }
+
+  async function lookupMangaDexCover(title, state) {
+    if (state.failed) return { error: true };
+    const queries = coverQueryTitles(title);
+    if (queries.length === 0) return { missing: true };
+    const cacheKey = fold(queries[0]);
+    if (!cacheKey) return { missing: true };
+    if (coverCache.has(cacheKey)) {
+      const cached = coverCache.get(cacheKey);
+      return cached ? { url: cached } : { missing: true };
+    }
+    if (coverInFlight.has(cacheKey)) return coverInFlight.get(cacheKey);
+    const pending = (async () => {
+      let found = "";
+      let hadError = false;
+      for (const query of queries) {
+        if (state.failed) {
+          hadError = true;
+          break;
+        }
+        await waitForCoverSlot();
+        try {
+          const data = await requestMangaDexJSON(coverRequestURL(query));
+          state.consecutiveFailures = 0;
+          found = pickMangaDexCover(data, query);
+          if (found) break;
+        } catch (_) {
+          state.consecutiveFailures += 1;
+          if (state.consecutiveFailures >= COVER_MAX_FAILURES) state.failed = true;
+          hadError = true;
+          break;
+        }
+      }
+      if (hadError && !found) return { error: true };
+      coverCache.set(cacheKey, found);
+      if (coverCache.size > COVER_CACHE_LIMIT) coverCache.delete(coverCache.keys().next().value);
+      return found ? { url: found } : { missing: true };
+    })();
+    coverInFlight.set(cacheKey, pending);
+    try {
+      return await pending;
+    } finally {
+      coverInFlight.delete(cacheKey);
+    }
+  }
+
+  async function resolveCover(title, fallback) {
+    const state = { failed: false, consecutiveFailures: 0 };
+    const result = await lookupMangaDexCover(title, state);
+    if (result.url) return result.url;
+    if (result.missing) return DEFAULT_POSTER_URL;
+    return fallback || DEFAULT_POSTER_URL;
+  }
+
+  async function withExternalCovers(items) {
+    if (!Array.isArray(items) || items.length === 0) return items;
+    const output = items.slice();
+    const state = { failed: false, consecutiveFailures: 0 };
+    let cursor = 0;
+    async function worker() {
+      while (cursor < output.length) {
+        const index = cursor;
+        cursor += 1;
+        const item = output[index];
+        if (!item || !item.title) continue;
+        const result = await lookupMangaDexCover(item.title, state);
+        if (result.url) output[index] = { ...item, ...posterFields(result.url) };
+        else if (result.missing) output[index] = { ...item, ...posterFields(DEFAULT_POSTER_URL) };
+      }
+    }
+    await Promise.all([worker(), worker()]);
+    return output;
   }
 
   // RFC 6761 reserves ".invalid": such a name can never resolve, so an app
@@ -510,7 +751,7 @@
       const requestedPage = Math.max(1, Number(page) || 1);
       const pageURL = feedURL(feed, requestedPage);
       const html = await requestHTML(pageURL);
-      const items = parseSeriesAnchors(html, pageURL);
+      const items = await withExternalCovers(parseSeriesAnchors(html, pageURL));
       // Browsing degrades to an empty list instead of crashing the source
       // screen: a malformed listing page never takes the reader nowhere.
       if (items.length === 0) return { items: [], hasMore: false };
@@ -524,7 +765,7 @@
     try {
       const pageURL = feedURL(FEEDS[DEFAULT_FEED], 1);
       const html = await requestHTML(pageURL);
-      const items = parseSeriesAnchors(html, pageURL);
+      const items = await withExternalCovers(parseSeriesAnchors(html, pageURL));
       if (items.length === 0) return { sections: [] };
       return { sections: [{ id: "latest", title: FEEDS.latest.title, items }] };
     } catch (_) {
@@ -543,7 +784,7 @@
     try {
       const pageURL = searchURL(text, requestedPage);
       const html = await requestHTML(pageURL);
-      const items = parseSeriesAnchors(html, pageURL);
+      const items = await withExternalCovers(parseSeriesAnchors(html, pageURL));
       return { items, hasMore: items.length > 0 && hasNextPageLink(html) };
     } catch (_) {
       return { items: [], hasMore: false };
@@ -656,7 +897,8 @@
     if ([title, ...genres].some(hasUnsafeMarker)) {
       throw new Error("Sushi Scan details failed the safety filter.");
     }
-    const image = coverOrDefault(coverImage(html, ref.href), ref.href);
+    const parsedCover = coverOrDefault(coverImage(html, ref.href), ref.href);
+    const image = await resolveCover(title, parsedCover);
     const details = {
       id: ref.id,
       href: ref.href,
@@ -780,8 +1022,9 @@
     // cover rides along on each chapter — flat fields plus a nested manga
     // object — so "Continue Reading" and library screens can always display
     // it whatever property name they read.
-    const cover = coverOrDefault(coverImage(html, ref.href), ref.href);
+    const parsedCover = coverOrDefault(coverImage(html, ref.href), ref.href);
     const seriesTitle = pageTitle(html) || humanizeSlug(ref.id);
+    const cover = await resolveCover(seriesTitle, parsedCover);
     const manga = {
       id: ref.id,
       href: ref.href,

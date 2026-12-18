@@ -63,7 +63,7 @@
       "id": "sushiscan-v1",
       "familyID": "sushiscan-v1",
       "name": "Sushi Scan",
-      "version": "0.1.12",
+      "version": "0.1.13",
       "language": "fr",
       "contentType": "pageImages",
       "contentRating": "suggestive",
@@ -71,7 +71,7 @@
       "status": "active",
       "manifest": {
         "path": "modules/sushiscan/manifest.json",
-        "sha256": "e81ad89eeacda06668c79492f7b002fa34c5d0d623b5ec8d75b39c67cd363f8a"
+        "sha256": "9208d6e74d19023c76308b4d3d9255da68f066ed7208134adef170419c3b322d"
       },
       "icon": {
         "path": "modules/sushiscan/icon.png",

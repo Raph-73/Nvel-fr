@@ -1,5 +1,8 @@
 {
   "allowedHosts": [
+    "api.mangadex.org",
+    "uploads.mangadex.org",
+    "raw.githubusercontent.com",
     "sushiscan.net",
     "*.sushiscan.net",
     "sushiscan.fr",
@@ -23,7 +26,7 @@
   "contractVersion": 1,
   "entry": {
     "path": "modules/sushiscan/index.js",
-    "sha256": "3360bce62ae50d18e9649b564b73eec2a7f4dcaefbf1d103303cd971eaaf3996"
+    "sha256": "3ab44ecc61ad5bee3e7a19ed649555f09c3921015eab31ce452c47a61e407b25"
   },
   "familyID": "sushiscan-v1",
   "icon": {
@@ -45,5 +48,5 @@
   "releaseTrack": "beta",
   "status": "active",
   "universalLink": "https://sushiscan.net",
-  "version": "0.1.12"
+  "version": "0.1.13"
 }
