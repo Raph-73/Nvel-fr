@@ -7,12 +7,6 @@
     "noveldelaube-v1": {
       "chapterScope": "selected-series-dom"
     },
-    "novelneko-wn": {
-      "chapterScope": "selected-series-dom"
-    },
-    "novelneko-ln": {
-      "chapterScope": "selected-series-dom"
-    },
     "anime-sama-v1": {
       "chapterScope": "api"
     },

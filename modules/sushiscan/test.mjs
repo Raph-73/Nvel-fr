@@ -324,6 +324,7 @@ test("Sushi Scan manifest pins the entry and a valid neutral PNG icon", async ()
   const sha256 = (bytes) => createHash("sha256").update(bytes).digest("hex");
 
   assert.equal(manifest.entry.path, "modules/sushiscan/index.js");
+  assert.ok(manifest.capabilities.includes("imageRequest"), "hot-link-protected covers need the imageRequest capability");
   assert.equal(manifest.entry.sha256, sha256(entry));
   assert.equal(manifest.icon.path, "modules/sushiscan/icon.png");
   assert.equal(manifest.icon.sha256, sha256(icon));

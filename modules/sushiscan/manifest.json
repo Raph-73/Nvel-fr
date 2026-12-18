@@ -15,6 +15,7 @@
     "details",
     "chapters",
     "images",
+    "imageRequest",
     "discovery"
   ],
   "contentRating": "suggestive",
@@ -44,5 +45,5 @@
   "releaseTrack": "beta",
   "status": "active",
   "universalLink": "https://sushiscan.net",
-  "version": "0.1.11"
+  "version": "0.1.12"
 }

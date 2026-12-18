@@ -41,44 +41,6 @@
       }
     },
     {
-      "id": "novelneko-wn",
-      "familyID": "novelneko-wn",
-      "name": "Novel Neko Web Novel",
-      "version": "0.1.1",
-      "language": "fr",
-      "contentType": "text",
-      "contentRating": "suggestive",
-      "releaseTrack": "beta",
-      "status": "active",
-      "manifest": {
-        "path": "modules/novelneko-wn/manifest.json",
-        "sha256": "e160e340ed267c821489b87d3b73166c294dff51febc076a0b8471fc1dabfb41"
-      },
-      "icon": {
-        "path": "modules/novelneko-wn/icon.png",
-        "sha256": "984787e95c15008f53b49814bb73228cc0d9266dc650b9e7079c9dd704a5ac31"
-      }
-    },
-    {
-      "id": "novelneko-ln",
-      "familyID": "novelneko-ln",
-      "name": "Novel Neko Light Novel",
-      "version": "0.1.0",
-      "language": "fr",
-      "contentType": "publication",
-      "contentRating": "suggestive",
-      "releaseTrack": "beta",
-      "status": "active",
-      "manifest": {
-        "path": "modules/novelneko-ln/manifest.json",
-        "sha256": "5badc9cee4a0f15646cd27c5ee405383c60b1f368f82d0b43defcd81a5813b09"
-      },
-      "icon": {
-        "path": "modules/novelneko-ln/icon.png",
-        "sha256": "984787e95c15008f53b49814bb73228cc0d9266dc650b9e7079c9dd704a5ac31"
-      }
-    },
-    {
       "id": "anime-sama-v1",
       "familyID": "anime-sama-v1",
       "name": "Anime Sama Manga",
@@ -101,7 +63,7 @@
       "id": "sushiscan-v1",
       "familyID": "sushiscan-v1",
       "name": "Sushi Scan",
-      "version": "0.1.11",
+      "version": "0.1.12",
       "language": "fr",
       "contentType": "pageImages",
       "contentRating": "suggestive",
@@ -109,7 +71,7 @@
       "status": "active",
       "manifest": {
         "path": "modules/sushiscan/manifest.json",
-        "sha256": "47817d8388899215d96c2f26ec1ba5cef998f9b24a8b62f01e6c27685798d540"
+        "sha256": "e81ad89eeacda06668c79492f7b002fa34c5d0d623b5ec8d75b39c67cd363f8a"
       },
       "icon": {
         "path": "modules/sushiscan/icon.png",
