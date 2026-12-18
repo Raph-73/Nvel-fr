@@ -242,35 +242,54 @@ test("Sushi Scan discovery, search, details, chapters and images match expected.
   assert.equal(typeof module.extractResources, "undefined", "sushiscan must not expose resources");
 });
 
-test("Sushi Scan replaces protected covers with MangaDex cover art and keeps a renderable fallback", async () => {
+test("Sushi Scan resolves protected covers through MangaDex matching and Kitsu images", async () => {
   const fixtures = await loadFixtures();
-  const coverID = "11111111-1111-4111-8111-111111111111";
-  const expectedCover = `https://uploads.mangadex.org/covers/${coverID}/fixture-aurore.jpg.512.jpg`;
+  const kitsuId = "12345";
+  const expectedCover = `https://media.kitsu.app/manga/poster_images/${kitsuId}/large.jpg`;
   const fallbackPoster = "https://raw.githubusercontent.com/Raph-73/Nvel-fr/main/modules/sushiscan/icon.png";
   const calls = [];
   const sushiRouter = router(fixtures);
   const module = await load(async (url, headers, method, body, options) => {
     const parsed = new URL(url);
     if (parsed.hostname === "api.mangadex.org") {
-      calls.push({ url, headers, method, options });
+      calls.push({ host: parsed.hostname, url, headers, method, options });
       if (parsed.pathname !== "/manga") return response(JSON.stringify({ result: "error" }), 404);
       const title = parsed.searchParams.get("title") || "";
       if (/^\s*Fixture Aurore\s*$/i.test(title)) {
         return response(JSON.stringify({
           result: "ok",
           data: [{
-            id: coverID,
+            id: "11111111-1111-4111-8111-111111111111",
             type: "manga",
-            attributes: { title: { en: "Fixture Aurore" }, altTitles: [], contentRating: "safe" },
-            relationships: [{
-              id: "22222222-2222-4222-8222-222222222222",
-              type: "cover_art",
-              attributes: { fileName: "fixture-aurore.jpg" },
-            }],
+            attributes: {
+              title: { en: "Fixture Aurore" },
+              altTitles: [],
+              links: { kt: kitsuId },
+              contentRating: "safe",
+            },
           }],
         }));
       }
       return response(JSON.stringify({ result: "ok", data: [] }));
+    }
+    if (parsed.hostname === "kitsu.io") {
+      calls.push({ host: parsed.hostname, url, headers, method, options });
+      if (parsed.pathname !== "/api/edge/manga") return response(JSON.stringify({ errors: [] }), 404);
+      if (parsed.searchParams.has("filter[id]")) {
+        const ids = String(parsed.searchParams.get("filter[id]") || "").split(",");
+        return response(JSON.stringify({
+          data: ids.filter((id) => id === kitsuId).map((id) => ({
+            id,
+            type: "manga",
+            attributes: {
+              canonicalTitle: "Fixture Aurore",
+              titles: { en: "Fixture Aurore" },
+              posterImage: { large: expectedCover },
+            },
+          })),
+        }));
+      }
+      return response(JSON.stringify({ data: [] }));
     }
     return sushiRouter(url, headers, method, body, options);
   });
@@ -284,15 +303,18 @@ test("Sushi Scan replaces protected covers with MangaDex cover art and keeps a r
   assert.equal(aurore.posterUrl, expectedCover);
   assert.equal(aurore.thumbnail, expectedCover);
   assert.equal(boreal.image, fallbackPoster, "a confirmed miss uses the unprotected fallback poster");
-  assert.ok(calls.length >= 2);
+  assert.ok(calls.some((call) => call.host === "api.mangadex.org"));
+  assert.ok(calls.some((call) => call.host === "kitsu.io" && call.url.includes("filter%5Bid%5D=")));
   for (const call of calls) {
     assert.equal(call.method, "GET");
     assert.ok(!("User-Agent" in call.headers), "User-Agent must not be set on fetchv2");
     assert.equal(call.options.followRedirects, false);
     const parsed = new URL(call.url);
     assert.equal(parsed.protocol, "https:");
-    assert.deepEqual(parsed.searchParams.getAll("contentRating[]"), ["safe", "suggestive", "erotica"]);
-    assert.equal(parsed.searchParams.get("order[relevance]"), "desc");
+    if (call.host === "api.mangadex.org") {
+      assert.deepEqual(parsed.searchParams.getAll("contentRating[]"), ["safe", "suggestive", "erotica"]);
+      assert.equal(parsed.searchParams.get("order[relevance]"), "desc");
+    }
   }
   const details = await module.extractDetails("fixture-aurore");
   assert.equal(details.image, expectedCover);
@@ -385,8 +407,9 @@ test("Sushi Scan manifest pins the entry and a valid neutral PNG icon", async ()
 
   assert.equal(manifest.entry.path, "modules/sushiscan/index.js");
   assert.ok(manifest.capabilities.includes("imageRequest"), "hot-link-protected covers need the imageRequest capability");
-  assert.ok(manifest.allowedHosts.includes("api.mangadex.org"), "cover lookup host must be allowed");
-  assert.ok(manifest.allowedHosts.includes("uploads.mangadex.org"), "cover image host must be allowed");
+  assert.ok(manifest.allowedHosts.includes("api.mangadex.org"), "cover match host must be allowed");
+  assert.ok(manifest.allowedHosts.includes("kitsu.io"), "cover lookup host must be allowed");
+  assert.ok(manifest.allowedHosts.includes("media.kitsu.app"), "cover image host must be allowed");
   assert.ok(manifest.allowedHosts.includes("raw.githubusercontent.com"), "fallback poster host must be allowed");
   assert.equal(manifest.entry.sha256, sha256(entry));
   assert.equal(manifest.icon.path, "modules/sushiscan/icon.png");

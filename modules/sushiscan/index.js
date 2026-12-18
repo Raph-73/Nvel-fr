@@ -21,18 +21,20 @@
   // hotlink-protected like its covers, so use the module icon from GitHub.
   const DEFAULT_POSTER_URL = "https://raw.githubusercontent.com/Raph-73/Nvel-fr/main/modules/sushiscan/icon.png";
   // Sushi Scan covers are hotlink-protected (no Referer reaches them from the
-  // library). MangaDex exposes public cover art on a host that accepts plain
-  // HTTPS image requests, so use it as the cover source without a proxy.
+  // library). MangaDex finds the exact series across language titles; Kitsu
+  // supplies the cover image because its CDN accepts plain HTTPS image
+  // requests without a Referer or User-Agent. No proxy is used.
   const MANGA_DEX_API = "https://api.mangadex.org/manga";
-  const MANGA_DEX_COVER_BASE = "https://uploads.mangadex.org/covers";
+  const KITSU_API = "https://kitsu.io/api/edge/manga";
   const COVER_REQUEST_SPACING_MS = 240;
+  const KITSU_REQUEST_SPACING_MS = 120;
   const COVER_MAX_FAILURES = 2;
   const COVER_RESULTS_LIMIT = 10;
   const COVER_CACHE_LIMIT = 400;
-  const COVER_REJECT_PATTERN = /\b(?:doujinshi|anthology|fan colored|official colored|colored|oneshot|one shot|pre serialization|spin off|spinoff|gaiden|prototype)\b/i;
+  const COVER_REJECT_PATTERN = /\b(?:doujinshi|dj|anthology|fan colored|official colored|colored|oneshot|one shot|pre serialization|spin off|spinoff|gaiden|prototype|webtoon)\b/i;
   const coverCache = new Map();
-  const coverInFlight = new Map();
   let lastCoverRequestAt = 0;
+  let lastKitsuRequestAt = 0;
   const DEFAULT_HEADERS = {
     Accept: "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
     "Accept-Language": "fr-FR,fr;q=0.9,en;q=0.5",
@@ -201,8 +203,8 @@
       const url = new URL(decodeEntities(value).trim());
       if (url.protocol !== "https:") return "";
       const host = url.hostname.toLowerCase();
-      if (host === "uploads.mangadex.org") {
-        if (!/^\/covers\/[0-9a-f-]{36}\/[A-Za-z0-9][A-Za-z0-9._-]{0,180}\.512\.jpg$/.test(url.pathname)) return "";
+      if (host === "media.kitsu.app") {
+        if (!/^\/manga\/(?:poster_images\/\d+|\d+\/poster_image)\/[A-Za-z0-9][A-Za-z0-9._-]{0,90}\.(?:jpe?g|png|webp)$/i.test(url.pathname)) return "";
         url.search = "";
         url.hash = "";
         return url.href;
@@ -256,12 +258,23 @@
     return [...new Set(queries)];
   }
 
-  function pickMangaDexCover(data, query) {
+  function primaryMangaTitle(attributes) {
+    const titles = attributes && attributes.title && typeof attributes.title === "object" ? attributes.title : {};
+    for (const lang of ["en", "fr", "ja-ro", "ja"]) {
+      if (typeof titles[lang] === "string" && titles[lang].trim()) return titles[lang].trim();
+    }
+    for (const value of Object.values(titles)) {
+      if (typeof value === "string" && value.trim()) return value.trim();
+    }
+    return "";
+  }
+
+  function pickMangaDexMatch(data, query) {
     const queryFolded = fold(query);
     const rows = data && Array.isArray(data.data) ? data.data : [];
-    let bestURL = "";
+    let best = null;
     let bestScore = 0;
-    if (!queryFolded) return "";
+    if (!queryFolded) return null;
     for (const manga of rows) {
       if (!manga || typeof manga !== "object") continue;
       const attributes = manga.attributes && typeof manga.attributes === "object" ? manga.attributes : {};
@@ -290,14 +303,78 @@
         if (current > score) score = current;
       }
       if (score < 60) continue;
-      const relation = (Array.isArray(manga.relationships) ? manga.relationships : [])
-        .find((item) => item && item.type === "cover_art" && item.attributes && typeof item.attributes.fileName === "string");
-      if (!relation) continue;
-      const id = String(manga.id || "").toLowerCase();
-      const fileName = relation.attributes.fileName.trim();
-      if (!/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/.test(id)) continue;
-      if (!/^[A-Za-z0-9][A-Za-z0-9._-]{0,140}\.(?:jpe?g|png|webp)$/i.test(fileName)) continue;
-      const candidate = externalCoverURL(`${MANGA_DEX_COVER_BASE}/${id}/${fileName}.512.jpg`);
+      const links = attributes.links && typeof attributes.links === "object" ? attributes.links : {};
+      const kitsuId = /^\d{1,12}$/.test(String(links.kt || "")) ? String(links.kt) : "";
+      if (kitsuId) score += 1;
+      if (score > bestScore) {
+        bestScore = score;
+        best = { kitsuId, title: primaryMangaTitle(attributes) };
+      }
+    }
+    return best;
+  }
+
+  function coverRequestURL(query) {
+    const params = new URLSearchParams();
+    params.set("title", query);
+    params.set("limit", String(COVER_RESULTS_LIMIT));
+    params.append("contentRating[]", "safe");
+    params.append("contentRating[]", "suggestive");
+    params.append("contentRating[]", "erotica");
+    params.set("order[relevance]", "desc");
+    return `${MANGA_DEX_API}?${params.toString()}`;
+  }
+
+  function kitsuBatchURL(ids) {
+    const params = new URLSearchParams();
+    params.set("filter[id]", ids.join(","));
+    params.set("page[limit]", "20");
+    return `${KITSU_API}?${params.toString()}`;
+  }
+
+  function kitsuSearchURL(query) {
+    const params = new URLSearchParams();
+    params.set("filter[text]", query);
+    params.set("page[limit]", "10");
+    return `${KITSU_API}?${params.toString()}`;
+  }
+
+  function kitsuPosterURL(manga) {
+    const poster = manga && manga.attributes && manga.attributes.posterImage && typeof manga.attributes.posterImage === "object"
+      ? manga.attributes.posterImage
+      : {};
+    for (const key of ["large", "medium", "small", "original"]) {
+      const candidate = externalCoverURL(poster[key]);
+      if (candidate) return candidate;
+    }
+    return "";
+  }
+
+  function pickKitsuSearchCover(data, query) {
+    const queryFolded = fold(query);
+    const rows = data && Array.isArray(data.data) ? data.data : [];
+    let bestURL = "";
+    let bestScore = 0;
+    if (!queryFolded) return "";
+    for (const manga of rows) {
+      if (!manga || typeof manga !== "object") continue;
+      const attributes = manga.attributes && typeof manga.attributes === "object" ? manga.attributes : {};
+      const titles = attributes.titles && typeof attributes.titles === "object" ? attributes.titles : {};
+      const names = new Set();
+      if (typeof attributes.canonicalTitle === "string") names.add(attributes.canonicalTitle);
+      for (const value of Object.values(titles)) if (typeof value === "string") names.add(value);
+      let score = 0;
+      for (const name of names) {
+        if (!name.trim() || COVER_REJECT_PATTERN.test(name)) continue;
+        const folded = fold(name);
+        if (!folded) continue;
+        let current = 0;
+        if (folded === queryFolded) current = 100;
+        else if (queryFolded.length >= 4 && folded.startsWith(`${queryFolded} `)) current = 70;
+        if (current > score) score = current;
+      }
+      if (score < 60) continue;
+      const candidate = kitsuPosterURL(manga);
       if (!candidate) continue;
       if (score > bestScore) {
         bestScore = score;
@@ -305,18 +382,6 @@
       }
     }
     return bestURL;
-  }
-
-  function coverRequestURL(query) {
-    const params = new URLSearchParams();
-    params.set("title", query);
-    params.set("limit", String(COVER_RESULTS_LIMIT));
-    params.append("includes[]", "cover_art");
-    params.append("contentRating[]", "safe");
-    params.append("contentRating[]", "suggestive");
-    params.append("contentRating[]", "erotica");
-    params.set("order[relevance]", "desc");
-    return `${MANGA_DEX_API}?${params.toString()}`;
   }
 
   async function responseJSON(response) {
@@ -337,19 +402,20 @@
     }
   }
 
-  async function requestMangaDexJSON(url) {
+  async function requestCoverJSON(url) {
     if (typeof globalThis.fetchv2 !== "function") throw new Error("Sushi Scan requires the fetchv2 bridge.");
+    const accept = String(url).startsWith(KITSU_API) ? "application/vnd.api+json" : "application/json";
     const response = await globalThis.fetchv2(
       url,
-      { Accept: "application/json" },
+      { Accept: accept },
       "GET",
       null,
-      { followRedirects: false, maxBytesHint: 512 * 1024, responseClass: "json" },
+      { followRedirects: false, maxBytesHint: 768 * 1024, responseClass: "json" },
     );
     const status = Number(response && response.status) || 0;
-    if (!response || response.bodyDropped) throw new Error("MangaDex cover lookup exceeded the module limit.");
+    if (!response || response.bodyDropped) throw new Error("Cover lookup exceeded the module limit.");
     if (response.ok === false || (status && (status < 200 || status >= 300))) {
-      throw new Error(`MangaDex cover lookup failed with HTTP ${status || "error"}.`);
+      throw new Error(`Cover lookup failed with HTTP ${status || "error"}.`);
     }
     const finalURL = typeof response.finalUrl === "string" ? response.finalUrl : "";
     if (finalURL) {
@@ -358,91 +424,167 @@
         const parsed = new URL(finalURL);
         if (parsed.protocol === "https:") host = parsed.hostname.toLowerCase();
       } catch (_) {}
-      if (host !== "api.mangadex.org" && host !== "uploads.mangadex.org") {
-        throw new Error("MangaDex cover lookup redirected to an unapproved host.");
+      if (host !== "api.mangadex.org" && host !== "kitsu.io") {
+        throw new Error("Cover lookup redirected to an unapproved host.");
       }
     }
     const data = await responseJSON(response);
-    if (!data || typeof data !== "object") throw new Error("MangaDex cover lookup returned malformed JSON.");
+    if (!data || typeof data !== "object") throw new Error("Cover lookup returned malformed JSON.");
     return data;
   }
 
-  async function waitForCoverSlot() {
+  async function waitForRequestSlot(kind) {
+    if (kind === "kitsu") {
+      const wait = lastKitsuRequestAt + KITSU_REQUEST_SPACING_MS - Date.now();
+      if (wait > 0) await sleep(wait);
+      lastKitsuRequestAt = Date.now();
+      return;
+    }
     const wait = lastCoverRequestAt + COVER_REQUEST_SPACING_MS - Date.now();
     if (wait > 0) await sleep(wait);
     lastCoverRequestAt = Date.now();
   }
 
-  async function lookupMangaDexCover(title, state) {
+  async function lookupMangaDexMatch(title, state) {
     if (state.failed) return { error: true };
     const queries = coverQueryTitles(title);
     if (queries.length === 0) return { missing: true };
-    const cacheKey = fold(queries[0]);
-    if (!cacheKey) return { missing: true };
-    if (coverCache.has(cacheKey)) {
-      const cached = coverCache.get(cacheKey);
-      return cached ? { url: cached } : { missing: true };
-    }
-    if (coverInFlight.has(cacheKey)) return coverInFlight.get(cacheKey);
-    const pending = (async () => {
-      let found = "";
-      let hadError = false;
-      for (const query of queries) {
-        if (state.failed) {
-          hadError = true;
-          break;
-        }
-        await waitForCoverSlot();
-        try {
-          const data = await requestMangaDexJSON(coverRequestURL(query));
-          state.consecutiveFailures = 0;
-          found = pickMangaDexCover(data, query);
-          if (found) break;
-        } catch (_) {
-          state.consecutiveFailures += 1;
-          if (state.consecutiveFailures >= COVER_MAX_FAILURES) state.failed = true;
-          hadError = true;
-          break;
-        }
+    for (const query of queries) {
+      if (state.failed) return { error: true };
+      await waitForRequestSlot("mangadex");
+      try {
+        const data = await requestCoverJSON(coverRequestURL(query));
+        state.consecutiveFailures = 0;
+        const match = pickMangaDexMatch(data, query);
+        if (match) return { match };
+      } catch (_) {
+        state.consecutiveFailures += 1;
+        if (state.consecutiveFailures >= COVER_MAX_FAILURES) state.failed = true;
+        return { error: true };
       }
-      if (hadError && !found) return { error: true };
-      coverCache.set(cacheKey, found);
-      if (coverCache.size > COVER_CACHE_LIMIT) coverCache.delete(coverCache.keys().next().value);
-      return found ? { url: found } : { missing: true };
-    })();
-    coverInFlight.set(cacheKey, pending);
+    }
+    return { missing: true };
+  }
+
+  async function fetchKitsuPostersByIds(ids, state) {
+    const posters = new Map();
+    const unique = [...new Set(ids.filter((id) => /^\d{1,12}$/.test(String(id))))];
+    for (let index = 0; index < unique.length; index += 20) {
+      const chunk = unique.slice(index, index + 20);
+      if (state.failed) break;
+      await waitForRequestSlot("kitsu");
+      try {
+        const data = await requestCoverJSON(kitsuBatchURL(chunk));
+        state.consecutiveFailures = 0;
+        for (const manga of (data && Array.isArray(data.data) ? data.data : [])) {
+          const id = String(manga && manga.id || "");
+          const url = kitsuPosterURL(manga);
+          if (/^\d+$/.test(id) && url) posters.set(id, url);
+        }
+      } catch (_) {
+        state.consecutiveFailures += 1;
+        if (state.consecutiveFailures >= COVER_MAX_FAILURES) state.failed = true;
+      }
+    }
+    return posters;
+  }
+
+  async function lookupKitsuSearch(query, state) {
+    if (!query || state.failed) return { error: true };
+    await waitForRequestSlot("kitsu");
     try {
-      return await pending;
-    } finally {
-      coverInFlight.delete(cacheKey);
+      const data = await requestCoverJSON(kitsuSearchURL(query));
+      state.consecutiveFailures = 0;
+      const url = pickKitsuSearchCover(data, query);
+      return url ? { url } : { missing: true };
+    } catch (_) {
+      state.consecutiveFailures += 1;
+      if (state.consecutiveFailures >= COVER_MAX_FAILURES) state.failed = true;
+      return { error: true };
     }
   }
 
   async function resolveCover(title, fallback) {
-    const state = { failed: false, consecutiveFailures: 0 };
-    const result = await lookupMangaDexCover(title, state);
-    if (result.url) return result.url;
-    if (result.missing) return DEFAULT_POSTER_URL;
-    return fallback || DEFAULT_POSTER_URL;
+    const resolved = await withExternalCovers([{ title, image: fallback }]);
+    return resolved[0].image || fallback || DEFAULT_POSTER_URL;
   }
 
   async function withExternalCovers(items) {
     if (!Array.isArray(items) || items.length === 0) return items;
     const output = items.slice();
     const state = { failed: false, consecutiveFailures: 0 };
-    let cursor = 0;
-    async function worker() {
-      while (cursor < output.length) {
-        const index = cursor;
-        cursor += 1;
-        const item = output[index];
-        if (!item || !item.title) continue;
-        const result = await lookupMangaDexCover(item.title, state);
-        if (result.url) output[index] = { ...item, ...posterFields(result.url) };
-        else if (result.missing) output[index] = { ...item, ...posterFields(DEFAULT_POSTER_URL) };
+    const work = [];
+    for (let index = 0; index < output.length; index += 1) {
+      const item = output[index];
+      if (!item || !item.title) continue;
+      const queries = coverQueryTitles(item.title);
+      const key = queries.length ? fold(queries[0]) : "";
+      if (!key) continue;
+      if (coverCache.has(key)) {
+        const cached = coverCache.get(key);
+        output[index] = { ...item, ...posterFields(cached || DEFAULT_POSTER_URL) };
+        continue;
+      }
+      work.push({ index, item, key });
+    }
+    if (work.length === 0) return output;
+    let matchCursor = 0;
+    async function matchWorker() {
+      while (matchCursor < work.length) {
+        const entry = work[matchCursor];
+        matchCursor += 1;
+        entry.matchResult = await lookupMangaDexMatch(entry.item.title, state);
       }
     }
-    await Promise.all([worker(), worker()]);
+    await Promise.all([matchWorker(), matchWorker()]);
+    const kitsuIds = work
+      .filter((entry) => entry.matchResult && entry.matchResult.match && entry.matchResult.match.kitsuId)
+      .map((entry) => entry.matchResult.match.kitsuId);
+    const kitsuPosters = kitsuIds.length && !state.failed
+      ? await fetchKitsuPostersByIds(kitsuIds, state)
+      : new Map();
+    let searchCursor = 0;
+    async function searchWorker() {
+      while (searchCursor < work.length) {
+        const entry = work[searchCursor];
+        searchCursor += 1;
+        const result = entry.matchResult || { error: true };
+        let coverURL = "";
+        let confirmed = false;
+        if (result.match) {
+          const kitsuId = result.match.kitsuId;
+          if (kitsuId && kitsuPosters.has(kitsuId)) {
+            coverURL = kitsuPosters.get(kitsuId);
+            confirmed = true;
+          } else if (!state.failed) {
+            const searchTitle = result.match.title || coverQueryTitles(entry.item.title)[0] || entry.item.title;
+            const search = await lookupKitsuSearch(searchTitle, state);
+            if (search.url) coverURL = search.url;
+            confirmed = true;
+          } else {
+            confirmed = true;
+          }
+        } else if (result.missing) {
+          if (!state.failed) {
+            const queries = coverQueryTitles(entry.item.title);
+            const searchTitle = queries.length ? queries[queries.length - 1] : entry.item.title;
+            const search = await lookupKitsuSearch(searchTitle, state);
+            if (search.url) coverURL = search.url;
+          }
+          confirmed = true;
+        } else {
+          // A MangaDex request failure keeps the parsed source cover. This is
+          // also the deterministic fallback used when tests deny the API host.
+          confirmed = false;
+        }
+        if (confirmed) {
+          coverCache.set(entry.key, coverURL);
+          if (coverCache.size > COVER_CACHE_LIMIT) coverCache.delete(coverCache.keys().next().value);
+          output[entry.index] = { ...entry.item, ...posterFields(coverURL || DEFAULT_POSTER_URL) };
+        }
+      }
+    }
+    await Promise.all([searchWorker(), searchWorker()]);
     return output;
   }
 
