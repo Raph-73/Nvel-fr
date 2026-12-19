@@ -7,7 +7,7 @@
 
 | Module (`id` / `familyID`) | Site | Version | Type de contenu | Transport |
 |---|---|---|---|---|
-| `novelfrance` / `novelfrance` (dossier `modules/novelfrance`) | https://novelfrance.fr | 1.0.3 | `text` | API JSON (`/api/...`) via `fetchv2` |
+| `novelfrance` / `novelfrance` (dossier `modules/novelfrance`) | https://novelfrance.fr | 1.0.4 | `text` | API JSON (`/api/...`) via `fetchv2` |
 | `noveldelaube-v1` / `noveldelaube-v1` (dossier `modules/noveldelaube`) | https://noveldelaube.com | 0.3.0 | `text` | HTML parsé via `fetchv2` (cartes, JSON-LD, données flight Next.js) |
 
 Les dossiers des 43 autres modules du dépôt d'origine ont été supprimés : seuls
@@ -20,6 +20,12 @@ voir `modules/<slug>/manifest.json` (identité, capacités, hôtes, limites).
 - Découverte : flux `popular` (`/api/novels?sort=views`) + `latest`.
 - Chapitres : pagination `skip/take` suivie jusqu'au bout, chapitres premium
   exclus, liste complète triée.
+- Rechargements bornés : chaque appel `fetchv2` expire après 10 s et la liste
+  complète après 45 s (jamais d'écran bloqué sur un pont muet) ; un chargement
+  partagé qui expire est relancé une fois pour l'appelant ; seules les listes
+  non vides sont mises en cache. Identifiants et références de chapitre
+  tolérants (formes relatives, composites, clés de Bibliothèque, identifiant
+  vide après un premier chargement validé).
 - Filtre de sécurité : seuls les marqueurs sexuels explicites bloquent
   (`porn`, `hentai`, `smut`, `explicit`, `erotica`…), jamais les tags grand public
   (`Mature`, `Harem`, `Ecchi`, `Yaoi`, `Yuri`…).

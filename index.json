@@ -5,7 +5,7 @@
       "id": "novelfrance",
       "familyID": "novelfrance",
       "name": "NovelFrance",
-      "version": "1.0.3",
+      "version": "1.0.4",
       "language": "fr",
       "contentType": "text",
       "contentRating": "unknown",
@@ -14,7 +14,7 @@
       "sortPriority": 98,
       "manifest": {
         "path": "modules/novelfrance/manifest.json",
-        "sha256": "d2543a1fa4487173cb867b210b409baa7313ed0a1681276c06f604485a97f467"
+        "sha256": "e30c57a0e4c2c9f7564bfb920539c0125332d667b1bc9c11497ee40868667e00"
       },
       "icon": {
         "path": "modules/novelfrance/icon.png",

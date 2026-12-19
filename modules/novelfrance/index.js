@@ -39,6 +39,15 @@
     dropped: "Cancelled",
   };
   const MAX_RESPONSE_BYTES = 8 * 1024 * 1024;
+  // A bridge call that never settles (closed screen, dropped WebView reply,
+  // cancelled native request) must not keep the chapter screen loading
+  // forever. Every wait is bounded so the app always gets an answer.
+  const REQUEST_TIMEOUT_MS = 10000;
+  const CHAPTERS_DEADLINE_MS = 45000;
+  const EDITION_TOKENS = new Set([
+    "default", "original", "main", "none", "null", "undefined",
+    "fr", "en", "ja", "ko", "zh", "es", "pt", "it", "de", "ru",
+  ]);
   const RETRYABLE_STATUS = new Set([403, 408, 425, 429, 500, 502, 503, 504]);
   const NOVEL_SLUG_PATTERN = /^[a-z0-9][a-z0-9-]{1,180}$/i;
   const CHAPTER_SLUG_PATTERN = /^[a-z0-9][a-z0-9-]{0,180}$/i;
@@ -76,11 +85,60 @@
   const detailsLoads = new Map();
   const chaptersCache = new Map();
   const chaptersLoads = new Map();
+  const knownSlugs = new Set();
+
+  function rememberSlug(slug) {
+    const normalized = String(slug || "").trim().toLowerCase();
+    if (!normalized) return "";
+    lastNovelSlug = normalized;
+    if (knownSlugs.size > 200) knownSlugs.clear();
+    knownSlugs.add(normalized);
+    return normalized;
+  }
+
+  function isNovelSlugCandidate(part) {
+    if (!NOVEL_SLUG_PATTERN.test(part)) return false;
+    if (/^chapter-/i.test(part)) return false;
+    if (OPAQUE_LIBRARY_ID.test(part)) return false;
+    const lowered = part.toLowerCase();
+    if (IDENTITY_TOKENS.has(lowered) || EDITION_TOKENS.has(lowered)) return false;
+    return !/^(?:edition|lang|language)(?:[-_:].*)?$/i.test(lowered);
+  }
 
   function sleep(milliseconds) {
     return new Promise((resolve) => {
       if (typeof globalThis.setTimeout === "function") globalThis.setTimeout(resolve, milliseconds);
       else resolve();
+    });
+  }
+
+  // Bounds a promise with a timer. Without timer support the promise is
+  // returned untouched so the runtime keeps its own native timeout.
+  function withTimeout(promise, milliseconds, message) {
+    const schedule = globalThis.setTimeout;
+    const cancel = globalThis.clearTimeout;
+    if (typeof schedule !== "function" || typeof cancel !== "function" || !(milliseconds > 0)) return promise;
+    return new Promise((resolve, reject) => {
+      let settled = false;
+      const timer = schedule(() => {
+        if (settled) return;
+        settled = true;
+        reject(new Error(message));
+      }, milliseconds);
+      Promise.resolve(promise).then(
+        (value) => {
+          if (settled) return;
+          settled = true;
+          cancel(timer);
+          resolve(value);
+        },
+        (error) => {
+          if (settled) return;
+          settled = true;
+          cancel(timer);
+          reject(error);
+        },
+      );
     });
   }
 
@@ -213,7 +271,12 @@
 
   function normalizeNovelSlug(value) {
     const input = unwrapIdentifier(value);
-    if (!input) throw new Error("NovelFrance identifier is invalid.");
+    if (!input) {
+      // A Library reload can drop the identifier it was given with; the last
+      // validated novel of this runtime is then the only safe answer.
+      if (lastNovelSlug) return lastNovelSlug;
+      throw new Error("NovelFrance identifier is invalid.");
+    }
     const lowered = input.toLowerCase();
     for (const prefix of SOURCE_ID_PREFIXES) {
       for (const separator of ["::", ":", "/", "|", "-", "_"]) {
@@ -234,27 +297,31 @@
       if (lastNovelSlug) return lastNovelSlug;
       throw new Error("NovelFrance identifier is invalid.");
     }
-    if (NOVEL_SLUG_PATTERN.test(base)) return base.toLowerCase();
+    if (NOVEL_SLUG_PATTERN.test(base)) return rememberSlug(base);
     // A novel URL can sit inside a longer library key. Accept it only when
     // the host is exactly novelfrance.fr (or one of its subdomains).
     const embedded = input.match(/(?:^|[^a-z0-9.-])(?:https?:\/\/)?(?:[a-z0-9-]+\.)*novelfrance\.fr(?::\d+)?\/(?:novel|api\/novels|api\/chapters)\/([a-z0-9][a-z0-9-]{1,180})/i);
-    if (embedded) return embedded[1].toLowerCase();
+    if (embedded) return rememberSlug(embedded[1]);
     const parts = input.split(/[|,;]+/).map((part) => part.trim()).filter(Boolean);
     if (parts.length > 1) {
-      const slugPart = [...parts].reverse().find((part) => NOVEL_SLUG_PATTERN.test(part)
-        && !/^chapter-/i.test(part)
-        && !OPAQUE_LIBRARY_ID.test(part)
-        && !IDENTITY_TOKENS.has(part.toLowerCase()));
-      if (slugPart) return slugPart.toLowerCase();
+      const candidates = parts.filter(isNovelSlugCandidate);
+      // A slug already validated by this runtime always wins over unknown
+      // tokens glued next to it by a Library key.
+      const knownPart = candidates.find((part) => knownSlugs.has(part.toLowerCase()));
+      if (knownPart) return rememberSlug(knownPart);
+      // Otherwise take the last plausible slug, skipping trailing edition or
+      // language tokens such as "novelfrance|reverend-insanity|default".
+      const slugPart = [...candidates].reverse()[0];
+      if (slugPart) return rememberSlug(slugPart);
       for (const part of parts) {
         const embeddedPart = part.match(/novelfrance\.fr(?::\d+)?\/(?:novel|api\/novels|api\/chapters)\/([a-z0-9][a-z0-9-]{1,180})/i);
-        if (embeddedPart) return embeddedPart[1].toLowerCase();
+        if (embeddedPart) return rememberSlug(embeddedPart[1]);
       }
       if (parts.some((part) => OPAQUE_LIBRARY_ID.test(part)) && lastNovelSlug) return lastNovelSlug;
     }
     // Relative chapter reference such as "<slug>/chapter-12" or "<slug>:chapter-12".
     const relativeChapter = base.match(/^([a-z0-9][a-z0-9-]{1,180})(?::+|\/)(?:chapter-[a-z0-9-]+)\/?$/i);
-    if (relativeChapter) return relativeChapter[1].toLowerCase();
+    if (relativeChapter) return rememberSlug(relativeChapter[1]);
     let candidate = input;
     if (candidate.startsWith("//")) candidate = `https:${candidate}`;
     else if (!/^[a-z][a-z0-9+.-]*:\/\//i.test(candidate) && /^(?:www\.)?novelfrance\.fr(?:\/|$)/i.test(candidate)) {
@@ -272,7 +339,7 @@
     // Library rows and reader navigation can hand back the novel URL, an API
     // URL or one of its chapter URLs; all resolve to the same novel slug.
     const slug = slugFromURL(url);
-    if (slug) return slug;
+    if (slug) return rememberSlug(slug);
     throw new Error("NovelFrance identifier is not a novel URL.");
   }
 
@@ -281,20 +348,75 @@
     return STATUS_MAP[raw.toLowerCase()] || raw;
   }
 
+  function chapterReferenceFromPath(pathname) {
+    const segments = String(pathname || "").split("/").filter(Boolean).map(decodeSegment);
+    const first = segments[0] ? segments[0].toLowerCase() : "";
+    let slug = "";
+    let chapterSlug = "";
+    if (first === "novel" && segments.length === 3) {
+      [, slug, chapterSlug] = segments;
+    } else if (first === "api" && segments.length === 4 && segments[1].toLowerCase() === "chapters") {
+      [, , slug, chapterSlug] = segments;
+    } else if (segments.length === 2) {
+      [slug, chapterSlug] = segments;
+    } else if (segments.length === 1 && /^chapter-[a-z0-9-]+$/i.test(segments[0])) {
+      slug = lastNovelSlug;
+      chapterSlug = segments[0];
+    }
+    if (!slug || !NOVEL_SLUG_PATTERN.test(slug) || !CHAPTER_SLUG_PATTERN.test(chapterSlug)) return null;
+    return { slug: slug.toLowerCase(), chapterSlug: chapterSlug.toLowerCase() };
+  }
+
+  // A chapter can be opened with the full chapter URL (the historical chapter
+  // id kept for reading progress), but also with any relative or composite
+  // shape a reader route or Library row can hand back.
   function normalizeChapterReference(value) {
-    if (typeof value !== "string") throw new Error("NovelFrance chapter identifier is invalid.");
-    let url;
-    try {
-      url = new URL(String(value || ""), BASE_URL);
-    } catch (_) {
+    const input = unwrapIdentifier(value);
+    if (!input) throw new Error("NovelFrance chapter identifier is invalid.");
+    const clean = input.split(/[?#]/, 1)[0].trim();
+    if (!clean) throw new Error("NovelFrance chapter identifier is invalid.");
+    if (/^(?:https?:)?\/\//i.test(clean) || /^(?:www\.)?novelfrance\.fr(?:\/|$)/i.test(clean)) {
+      const candidate = clean.startsWith("//") ? `https:${clean}`
+        : /^[a-z][a-z0-9+.-]*:\/\//i.test(clean) ? clean : `https://${clean}`;
+      let url;
+      try {
+        url = new URL(candidate);
+      } catch (_) {
+        throw new Error("NovelFrance chapter identifier is invalid.");
+      }
+      if (url.protocol !== "https:" || !allowedHost(url.hostname)) {
+        throw new Error("NovelFrance chapter host or URL is not allowed.");
+      }
+      const pathReference = chapterReferenceFromPath(url.pathname);
+      if (!pathReference) throw new Error("NovelFrance identifier is not a chapter URL.");
+      return pathReference;
+    }
+    // Composite Library keys: "novelfrance|<slug>|chapter-12", "<slug>|chapter-12".
+    const parts = clean.split(/[|,;]+/).map((part) => part.trim()).filter(Boolean);
+    if (parts.length > 1) {
+      const chapterPart = [...parts].reverse().find((part) => /^chapter-[a-z0-9-]+$/i.test(part));
+      if (!chapterPart) throw new Error("NovelFrance identifier is not a chapter URL.");
+      const novelPart = parts.filter((part) => part !== chapterPart).join("|");
+      const slug = novelPart ? normalizeNovelSlug(novelPart) : lastNovelSlug;
+      if (!slug) throw new Error("NovelFrance chapter identifier is invalid.");
+      return { slug, chapterSlug: chapterPart.toLowerCase() };
+    }
+    // Relative forms: "<slug>/chapter-12", "<slug>:chapter-12", "/novel/...".
+    const paired = clean.match(/^(.*?)[:/](chapter-[a-z0-9-]+)\/?$/i);
+    if (paired) {
+      const slug = paired[1].trim() ? normalizeNovelSlug(paired[1]) : lastNovelSlug;
+      if (slug) return { slug, chapterSlug: paired[2].toLowerCase() };
+    }
+    if (/^chapter-[a-z0-9-]+$/i.test(clean)) {
+      if (lastNovelSlug) return { slug: lastNovelSlug, chapterSlug: clean.toLowerCase() };
       throw new Error("NovelFrance chapter identifier is invalid.");
     }
-    if (url.protocol !== "https:" || !allowedHost(url.hostname) || url.search || url.hash) {
-      throw new Error("NovelFrance chapter host or URL is not allowed.");
+    // Root-relative or plain paths: "/novel/<slug>/<chapter>", "<slug>/<chapter>".
+    if (!/^[a-z][a-z0-9+.-]*:/i.test(clean)) {
+      const pathReference = chapterReferenceFromPath(`/${clean.replace(/^\/+/, "")}`);
+      if (pathReference) return pathReference;
     }
-    const match = url.pathname.match(/^\/novel\/([a-z0-9][a-z0-9-]{1,180})\/([a-z0-9][a-z0-9-]{0,180})\/?$/i);
-    if (!match) throw new Error("NovelFrance identifier is not a chapter URL.");
-    return { slug: match[1].toLowerCase(), chapterSlug: match[2].toLowerCase() };
+    throw new Error("NovelFrance chapter identifier is invalid.");
   }
 
   function responseBody(response) {
@@ -315,16 +437,20 @@
     for (let attempt = 1; attempt <= 3; attempt += 1) {
       if (attempt > 1) await sleep(700 * (attempt - 1));
       try {
-        const response = await globalThis.fetchv2(
-          requestURL,
-          { ...DEFAULT_HEADERS, ...(options.headers || {}) },
-          "GET",
-          null,
-          {
-            followRedirects: true,
-            maxBytesHint: options.maxBytesHint || MAX_RESPONSE_BYTES,
-            responseClass: "json",
-          },
+        const response = await withTimeout(
+          globalThis.fetchv2(
+            requestURL,
+            { ...DEFAULT_HEADERS, ...(options.headers || {}) },
+            "GET",
+            null,
+            {
+              followRedirects: true,
+              maxBytesHint: options.maxBytesHint || MAX_RESPONSE_BYTES,
+              responseClass: "json",
+            },
+          ),
+          REQUEST_TIMEOUT_MS,
+          "NovelFrance request timed out.",
         );
         const status = Number(response && response.status);
         if (!response || response.bodyDropped) throw new Error("NovelFrance response exceeded the module limit.");
@@ -348,7 +474,9 @@
         }
       } catch (error) {
         lastError = error instanceof Error ? error : new Error(String(error));
-        if (/challenge|exceeded the module limit|malformed JSON/i.test(lastError.message)) break;
+        // A timed-out bridge call is not retried: abort quickly so a closed
+        // or cancelled screen cannot hold the title screen's loading state.
+        if (/timed out|challenge|exceeded the module limit|malformed JSON/i.test(lastError.message)) break;
       }
     }
     throw lastError || new Error("NovelFrance request failed.");
@@ -608,6 +736,7 @@
       lastNovelSlug = slug;
       return detailsCache.get(slug);
     }
+    rememberSlug(slug);
     if (detailsLoads.has(slug)) return detailsLoads.get(slug);
     const load = (async () => {
       const novel = await requestJSON(`${API_URL}/novels/${encodeURIComponent(slug)}`);
@@ -635,7 +764,7 @@
         language: "fr",
       };
       detailsCache.set(slug, details);
-      lastNovelSlug = slug;
+      rememberSlug(slug);
       return details;
     })();
     detailsLoads.set(slug, load);
@@ -739,23 +868,45 @@
     return output;
   }
 
-  async function extractChapters(id) {
-    const slug = normalizeNovelSlug(id);
+  function loadChaptersWithDeadline(slug) {
+    return withTimeout(loadChapters(slug), CHAPTERS_DEADLINE_MS, "NovelFrance chapter list loading timed out.");
+  }
+
+  async function loadChaptersForSlug(slug, allowRetry) {
     if (chaptersCache.has(slug)) return chaptersCache.get(slug);
-    if (chaptersLoads.has(slug)) return chaptersLoads.get(slug);
-    const load = loadChapters(slug);
-    chaptersLoads.set(slug, load);
+    let load = chaptersLoads.get(slug);
+    const shared = Boolean(load);
+    if (!load) {
+      load = loadChaptersWithDeadline(slug);
+      chaptersLoads.set(slug, load);
+    }
     try {
       const chapters = await load;
-      chaptersCache.set(slug, chapters);
+      // Only a real list is cached: an empty answer must be retried on reload.
+      if (Array.isArray(chapters) && chapters.length > 0) chaptersCache.set(slug, chapters);
       return chapters;
+    } catch (error) {
+      if (chaptersLoads.get(slug) === load) chaptersLoads.delete(slug);
+      // A reload can join the request of a screen that was already closed.
+      // When that shared request dies, this caller gets one clean attempt.
+      if (allowRetry && shared && error instanceof Error && /timed out/i.test(error.message)) {
+        return loadChaptersForSlug(slug, false);
+      }
+      throw error;
     } finally {
-      chaptersLoads.delete(slug);
+      if (chaptersLoads.get(slug) === load) chaptersLoads.delete(slug);
     }
+  }
+
+  async function extractChapters(id) {
+    const slug = normalizeNovelSlug(id);
+    rememberSlug(slug);
+    return loadChaptersForSlug(slug, true);
   }
 
   async function extractText(reference) {
     const { slug, chapterSlug } = normalizeChapterReference(reference);
+    rememberSlug(slug);
     await extractDetails(slug);
     const chapter = await requestJSON(`${API_URL}/chapters/${encodeURIComponent(slug)}/${encodeURIComponent(chapterSlug)}`);
     if (!chapter || typeof chapter.slug !== "string" || chapter.slug.toLowerCase() !== chapterSlug) {

@@ -22,7 +22,7 @@
   "contractVersion": 1,
   "entry": {
     "path": "modules/novelfrance/index.js",
-    "sha256": "d54b8ad7e25f9c944f4e5a6eefe0e5eee8db4ae5b4a42c0c098edde419ac3e63"
+    "sha256": "18c239c32b34bf4e45b49f015cecfb144ea6253e6b66272258c2e3c91bfc6ddf"
   },
   "familyID": "novelfrance",
   "icon": {
@@ -46,5 +46,5 @@
   "releaseTrack": "beta",
   "status": "active",
   "universalLink": "https://novelfrance.fr",
-  "version": "1.0.3"
+  "version": "1.0.4"
 }

@@ -20,9 +20,9 @@ function response(body, status = 200) {
   };
 }
 
-async function load(fetchv2) {
+async function load(fetchv2, overrides = {}) {
   const source = await readFile(path.join(root, "index.js"), "utf8");
-  const context = vm.createContext({ URL, URLSearchParams, TextDecoder, TextEncoder, console, setTimeout, clearTimeout, fetchv2 });
+  const context = vm.createContext({ URL, URLSearchParams, TextDecoder, TextEncoder, console, setTimeout, clearTimeout, fetchv2, ...overrides });
   context.globalThis = context;
   new vm.Script(source, { filename: path.join(root, "index.js") }).runInContext(context);
   return context.SynthetiqModule;
@@ -366,6 +366,119 @@ test("NovelFrance search retries an empty multi-word query word by word with str
   const single = await module.searchResults("target", 1);
   assert.equal(single.items.length, 2);
   assert.equal(single.hasMore, false);
+});
+
+test("NovelFrance bounds stalled bridge calls and recovers a shared reload", async () => {
+  const details = await fixture("details.json");
+  const chapters = await fixture("chapters.json");
+  const chapter = await fixture("chapter.json");
+  // Scales every timer down so the 10 s / 45 s bounds finish in milliseconds.
+  const fastTimers = {
+    // Per-request, retry and deadline waits: 5 ms; the 45 s list deadline: 2 s.
+    setTimeout: (handler, milliseconds) => setTimeout(
+      handler,
+      Number(milliseconds) >= 40000 ? 2000 : Math.min(Number(milliseconds) || 0, 5),
+    ),
+    clearTimeout,
+  };
+
+  // A bridge reply that never arrives must reject quickly, never hang.
+  const stalled = await load(() => new Promise(() => {}), fastTimers);
+  await assert.rejects(() => stalled.extractDetails("fixture-safe"), /timed out/i);
+  await assert.rejects(() => stalled.extractChapters("fixture-safe"), /timed out/i);
+  await assert.rejects(() => stalled.extractText("https://novelfrance.fr/novel/fixture-safe/chapter-1"), /timed out/i);
+
+  // The first request belongs to a screen that is gone (it never settles).
+  // The reload that joined it must still get its own clean attempt.
+  let firstChapterCall = true;
+  const calls = [];
+  const module = await load(async (url) => {
+    calls.push(url);
+    const parsed = new URL(url);
+    if (parsed.pathname === "/api/novels/fixture-safe") return response(details);
+    if (parsed.pathname === "/api/chapters/fixture-safe") {
+      if (firstChapterCall) {
+        firstChapterCall = false;
+        return new Promise(() => {});
+      }
+      return response(chapters);
+    }
+    if (parsed.pathname === "/api/chapters/fixture-safe/chapter-1") return response(chapter);
+    throw new Error(`Unexpected URL: ${url}`);
+  }, fastTimers);
+
+  const abandoned = module.extractChapters("fixture-safe");
+  const reloaded = module.extractChapters("fixture-safe");
+  await assert.rejects(() => abandoned, /timed out/i);
+  const recovered = await reloaded;
+  assert.deepEqual(Array.from(recovered, ({ number }) => number), [1, 3]);
+  const chapterPages = calls.filter((url) => new URL(url).pathname === "/api/chapters/fixture-safe");
+  assert.equal(chapterPages.length, 2);
+  // The recovered list is cached for later reloads.
+  assert.deepEqual(Array.from(await module.extractChapters("fixture-safe"), ({ number }) => number), [1, 3]);
+  assert.equal(calls.filter((url) => new URL(url).pathname === "/api/chapters/fixture-safe").length, 2);
+});
+
+test("NovelFrance accepts tolerant library keys and chapter references", async () => {
+  const details = await fixture("details.json");
+  const chapters = await fixture("chapters.json");
+  const chapter = await fixture("chapter.json");
+  const calls = [];
+  const module = await load(async (url) => {
+    calls.push(url);
+    const parsed = new URL(url);
+    if (parsed.pathname === "/api/novels/fixture-safe") return response(details);
+    if (parsed.pathname === "/api/chapters/fixture-safe" && parsed.pathname.split("/").length === 4) return response(chapters);
+    if (parsed.pathname === "/api/chapters/fixture-safe/chapter-1") return response(chapter);
+    throw new Error(`Unexpected URL: ${url}`);
+  });
+
+  assert.equal((await module.extractChapters("fixture-safe")).length, 2);
+  const chapterCalls = () => calls.filter((url) => new URL(url).pathname === "/api/chapters/fixture-safe").length;
+  assert.equal(chapterCalls(), 1);
+  for (const identifier of [
+    "novelfrance|fixture-safe|fr",
+    "novelfrance|fixture-safe|default",
+    "cle|novelfrance|fixture-safe|edition-en",
+    "fixture-safe|550e8400-e29b-41d4-a716-446655440000",
+    JSON.stringify({ slug: "fixture-safe" }),
+    "",
+    null,
+  ]) {
+    assert.equal((await module.extractChapters(identifier)).length, 2, String(identifier));
+    assert.equal((await module.extractDetails(identifier)).id, "fixture-safe", String(identifier));
+  }
+  assert.equal(chapterCalls(), 1);
+
+  const expectedText = "The first fixture paragraph.\n\nThe second fixture paragraph.";
+  for (const reference of [
+    "https://novelfrance.fr/novel/fixture-safe/chapter-1?from=reader#top",
+    "https://www.novelfrance.fr/novel/fixture-safe/chapter-1",
+    "/novel/fixture-safe/chapter-1",
+    "novel/fixture-safe/chapter-1",
+    "fixture-safe/chapter-1",
+    "fixture-safe:chapter-1",
+    "novelfrance|fixture-safe|chapter-1",
+    "novelfrance:fixture-safe:chapter-1",
+    "chapter-1",
+    "https://novelfrance.fr/api/chapters/fixture-safe/chapter-1",
+    "https%3A%2F%2Fnovelfrance.fr%2Fnovel%2Ffixture-safe%2Fchapter-1",
+    JSON.stringify({ id: "https://novelfrance.fr/novel/fixture-safe/chapter-1" }),
+  ]) {
+    assert.equal(await module.extractText(reference), expectedText, reference);
+  }
+  await assert.rejects(() => module.extractText("https://evil.example/novel/fixture-safe/chapter-1"), /host|URL/i);
+  await assert.rejects(() => module.extractText("https://novelfrance.fr/autre/route/chapter-1"), /invalid|not a chapter URL/i);
+
+  // A fresh runtime cannot guess the novel behind a bare chapter slug.
+  let freshCalls = 0;
+  const fresh = await load(async () => {
+    freshCalls += 1;
+    throw new Error("Unexpected network call");
+  });
+  await assert.rejects(() => fresh.extractText("chapter-1"), /identifier is invalid/i);
+  await assert.rejects(() => fresh.extractDetails(""), /identifier is invalid/i);
+  assert.equal(freshCalls, 0);
 });
 
 test("NovelFrance manifest pins the entry and a valid neutral PNG icon", async () => {
