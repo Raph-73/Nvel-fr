@@ -8,18 +8,23 @@
   // Long novels (3200+ chapters) need a bounded number of requests so the
   // chapter screen opens quickly, including when the app reloads it.
   const CHAPTER_PAGE_SIZE = 100;
-  // The manifest allows up to 4 concurrent requests. Four pages per round
-  // multiply by 4 the reading speed of 2000-3000 chapter novels so the
-  // Library reload finishes well before the app deadline.
-  const CHAPTER_FETCH_CONCURRENCY = 4;
+  // Same bounded concurrency as the official text modules (lnori, novelfire):
+  // two chapter pages per round keep the WebKit bridge below its native limit
+  // while a 3000+ chapter list still loads well before the app deadline.
+  const CHAPTER_FETCH_CONCURRENCY = 2;
   const MAX_CHAPTER_PAGES = 200;
-  const SOURCE_ID_PREFIXES = ["ney73.nvl-fr", "novelfrance"];
+  const SOURCE_ID_PREFIXES = ["ney73.nvl-fr", "ney73.novelfrance", "novelfrance"];
   // Tokens that identify the source or the record type, never a novel slug.
   // They must be ignored when a library key glues them next to the slug.
   const IDENTITY_TOKENS = new Set([
-    "ney73.nvl-fr", "ney73", "nvl-fr", "novelfrance",
+    "ney73.nvl-fr", "ney73.novelfrance", "ney73", "nvl-fr", "novelfrance",
     "novel", "novels", "work", "book", "title", "source",
   ]);
+  // The app wraps Library chapter keys as
+  // "books-edition-v1:<b64 family>.<b64 edition>.<b64 record>".
+  // Unwrap it so a wrapped key never reaches a request URL.
+  const EDITION_KEY_PREFIX = "books-edition-v1:";
+  const BASE64_ALPHABET = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
   // Library rows are sometimes keyed by a local UUID or a composite key such as
   // "<source>|<slug>|<uuid>". A UUID alone cannot identify a novel on the site,
   // so the last validated novel of this runtime is used for that reload case.
@@ -208,15 +213,58 @@
     }
   }
 
+  function decodeBase64Text(value) {
+    const input = String(value || "").replace(/-/g, "+").replace(/_/g, "/").replace(/[^A-Za-z0-9+/=]/g, "");
+    if (!input) return "";
+    const bytes = [];
+    let buffer = 0;
+    let bits = 0;
+    for (const char of input) {
+      if (char === "=") break;
+      const index = BASE64_ALPHABET.indexOf(char);
+      if (index < 0) return "";
+      buffer = (buffer << 6) | index;
+      bits += 6;
+      if (bits >= 8) {
+        bits -= 8;
+        bytes.push((buffer >> bits) & 0xff);
+      }
+    }
+    if (!bytes.length) return "";
+    try {
+      if (typeof globalThis.TextDecoder === "function") {
+        return new globalThis.TextDecoder("utf-8", { fatal: false }).decode(new Uint8Array(bytes)).trim();
+      }
+    } catch (_) {
+      // Fall through to the byte-by-byte decode.
+    }
+    return bytes.map((byte) => String.fromCharCode(byte)).join("").trim();
+  }
+
+  function unwrapEditionKey(value) {
+    const text = String(value || "").trim();
+    if (text.slice(0, EDITION_KEY_PREFIX.length).toLowerCase() !== EDITION_KEY_PREFIX) return "";
+    const segments = text.slice(EDITION_KEY_PREFIX.length).split(".").filter(Boolean);
+    // [familyID, editionID, recordID]: the record ID is the last segment.
+    for (let index = segments.length - 1; index >= 0; index -= 1) {
+      const decoded = decodeBase64Text(segments[index]);
+      if (decoded) return decoded;
+    }
+    return "";
+  }
+
   // Library rows can wrap the saved identifier in a plain string, a quoted
   // string, a JSON object, a percent-encoded URL or a source-prefixed value.
   // Unwrap these forms without ever trusting them as a request URL.
   function unwrapIdentifier(value) {
     let current = value;
-    for (let depth = 0; depth < 4; depth += 1) {
+    for (let depth = 0; depth < 6; depth += 1) {
       if (current && typeof current === "object" && !Array.isArray(current)) {
-        const next = [current.id, current.href, current.url, current.slug, current.key, current.value]
-          .find((candidate) => typeof candidate === "string" && candidate.trim());
+        const next = [
+          current.id, current.href, current.url, current.slug, current.key, current.value,
+          current.chapterID, current.remoteSectionID, current.remoteItemID, current.itemID,
+          current.resourceURL, current.mangaID, current.remoteID,
+        ].find((candidate) => typeof candidate === "string" && candidate.trim());
         if (!next) return "";
         current = next;
         continue;
@@ -235,7 +283,12 @@
           // Not a JSON envelope; keep the raw text.
         }
       }
-      if (/%3a/i.test(text) && /%2f/i.test(text)) {
+      const editionKey = unwrapEditionKey(text);
+      if (editionKey && editionKey !== text) {
+        current = editionKey;
+        continue;
+      }
+      if (/%[0-9a-f]{2}/i.test(text)) {
         try {
           const decoded = decodeURIComponent(text).trim();
           if (decoded && decoded !== text) {
@@ -243,7 +296,7 @@
             continue;
           }
         } catch (_) {
-          // Not a percent-encoded URL; keep the raw text.
+          // Not a percent-encoded value; keep the raw text.
         }
       }
       return text;
@@ -372,6 +425,12 @@
     return { slug: slug.toLowerCase(), chapterSlug: chapterSlug.toLowerCase() };
   }
 
+  function chapterReferenceFromText(input) {
+    const match = input.match(/(?:^|[^a-z0-9.-])(?:https?:\/\/)?(?:[a-z0-9-]+\.)*novelfrance\.fr(?::\d+)?\/(?:novel|api\/chapters)\/([a-z0-9][a-z0-9-]{1,180})\/(chapter-[a-z0-9-]+)\/?/i);
+    if (!match) return null;
+    return { slug: match[1].toLowerCase(), chapterSlug: match[2].toLowerCase() };
+  }
+
   // A chapter can be opened with the full chapter URL (the historical chapter
   // id kept for reading progress), but also with any relative or composite
   // shape a reader route or Library row can hand back.
@@ -396,6 +455,10 @@
       if (!pathReference) throw new Error("NovelFrance identifier is not a chapter URL.");
       return pathReference;
     }
+    // A composite Library key can embed a full chapter URL after source or
+    // edition tokens: "<familyID>|<novel>|<chapter URL>".
+    const embeddedChapter = chapterReferenceFromText(clean);
+    if (embeddedChapter) return embeddedChapter;
     // Composite Library keys: "novelfrance|<slug>|chapter-12", "<slug>|chapter-12".
     const parts = clean.split(/[|,;]+/).map((part) => part.trim()).filter(Boolean);
     if (parts.length > 1) {
@@ -654,6 +717,12 @@
     }
     const skip = (requestedPage - 1) * SEARCH_PAGE_SIZE;
     if (!Number.isSafeInteger(skip)) throw new Error("NovelFrance search pagination is invalid.");
+    // Official modules also serve discovery feeds through searchResults when
+    // the caller asks for "__feed:popular" or "__feed:latest".
+    if (/^__feed:/i.test(text)) {
+      const feedID = text.slice("__feed:".length).trim().toLowerCase();
+      return listingPage(Object.prototype.hasOwnProperty.call(FEEDS, feedID) ? feedID : "popular", requestedPage);
+    }
     const payload = await requestSearch(text, skip);
     const items = collectSearchItems(payload.novels);
     if (items.length > 0 || requestedPage !== 1) return { items, hasMore: Boolean(payload.hasMore) };
@@ -729,10 +798,9 @@
 
   async function discoveryFeed(feedID, page = 1) {
     const feed = String(feedID || "").trim().toLowerCase();
-    if (!Object.prototype.hasOwnProperty.call(FEEDS, feed)) {
-      throw new Error("NovelFrance discovery feed is unknown.");
-    }
-    return listingPage(feed, page);
+    // Unknown feed IDs fall back to the popular list, as in official modules,
+    // so a new app build never shows an empty Discover screen.
+    return listingPage(Object.prototype.hasOwnProperty.call(FEEDS, feed) ? feed : "popular", page);
   }
 
   // The identity we hand back must match what the caller stored: the Library,
@@ -940,7 +1008,8 @@
   async function extractText(reference) {
     const { slug, chapterSlug } = normalizeChapterReference(reference);
     rememberSlug(slug);
-    await extractDetails(slug);
+    // One request only, as in lnori: the reader never waits for (or fails on)
+    // a separate details request when moving to the next chapter.
     const chapter = await requestJSON(`${API_URL}/chapters/${encodeURIComponent(slug)}/${encodeURIComponent(chapterSlug)}`);
     if (!chapter || typeof chapter.slug !== "string" || chapter.slug.toLowerCase() !== chapterSlug) {
       throw new Error("NovelFrance returned mismatched chapter content.");

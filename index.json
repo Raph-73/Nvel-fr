@@ -5,7 +5,7 @@
       "id": "novelfrance",
       "familyID": "ney73.novelfrance",
       "name": "NovelFrance",
-      "version": "1.0.7",
+      "version": "1.0.8",
       "language": "fr",
       "contentType": "text",
       "contentRating": "unknown",
@@ -14,7 +14,7 @@
       "sortPriority": 98,
       "manifest": {
         "path": "modules/novelfrance/manifest.json",
-        "sha256": "dd91550257699bdf2985db03877e2c4103274028460103569be88afc12b1aa31"
+        "sha256": "c3a6a865ef3f191fae292360c8649f000199e187df6a3ffa5aeb569bdca34cf7"
       },
       "icon": {
         "path": "modules/novelfrance/icon.png",

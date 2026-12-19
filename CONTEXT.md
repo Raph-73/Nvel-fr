@@ -7,7 +7,7 @@
 
 | Module (`id` / `familyID`) | Site | Version | Type de contenu | Transport |
 |---|---|---|---|---|
-| `novelfrance` / `ney73.novelfrance` (dossier `modules/novelfrance`) | https://novelfrance.fr | 1.0.7 | `text` | API JSON (`/api/...`) via `fetchv2` |
+| `novelfrance` / `ney73.novelfrance` (dossier `modules/novelfrance`) | https://novelfrance.fr | 1.0.8 | `text` | API JSON (`/api/...`) via `fetchv2` |
 | `noveldelaube-v1` / `noveldelaube-v1` (dossier `modules/noveldelaube`) | https://noveldelaube.com | 0.3.3 | `text` | HTML parsé via `fetchv2` (cartes, JSON-LD, données flight Next.js) |
 
 Les dossiers des 43 autres modules du dépôt d'origine ont été supprimés : seuls
@@ -26,10 +26,22 @@ voir `modules/<slug>/manifest.json` (identité, capacités, hôtes, limites).
   complète après 25 s (sous la limite de 30 s du manifeste : l'appli reçoit une
   erreur avant sa propre coupure) ; un chargement partagé qui expire est relancé
   une fois pour l'appelant ; seules les listes non vides sont mises en cache.
+  Concurrence ramenée à 2 requêtes (comme les modules officiels `lnori` et
+  `novelfire`, manifeste inclus) pour rester sous la limite du pont WebKit iOS.
   Identifiants et références de chapitre tolérants (formes relatives, composites,
-  clés de Bibliothèque, identifiant vide après un premier chargement validé).
-  Un slug de chapitre nu (`chapter-12`) n'est jamais pris pour un roman et ne
-  remplace jamais le dernier roman mémorisé.
+  clés de Bibliothèque, préfixes `ney73.nvl-fr` et `ney73.novelfrance`, clés
+  d'édition `books-edition-v1:<b64>.<b64>.<b64>` décodées, objets JSON
+  `{id, href, url, chapterID, remoteSectionID…}`, URL encodées, identifiant vide
+  après un premier chargement validé, URL de chapitre intégrée dans une clé
+  composite). Un slug de chapitre nu (`chapter-12`) n'est jamais pris pour un
+  roman et ne remplace jamais le dernier roman mémorisé.
+- `extractText` ne fait plus qu'une requête (le chapitre), comme `lnori` : le
+  lecteur n'attend plus ni n'échoue sur une requête de détails séparée pour le
+  chapitre suivant. Les contrôles de sécurité restent sur le chapitre lui-même
+  (`slug`, `isPremium`, `freeAt`, paragraphes non vides).
+- Découverte : `discoveryFeed` retombe sur `popular` pour un flux inconnu, et
+  `searchResults("__feed:popular"|"__feed:latest")` sert aussi les flux (forme
+  acceptée par les modules officiels).
 - Filtre de sécurité : seuls les marqueurs sexuels explicites bloquent
   (`porn`, `hentai`, `smut`, `explicit`, `erotica`…), jamais les tags grand public
   (`Mature`, `Harem`, `Ecchi`, `Yaoi`, `Yuri`…).

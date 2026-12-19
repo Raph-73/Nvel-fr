@@ -8,6 +8,7 @@ import vm from "node:vm";
 
 const root = path.dirname(fileURLToPath(import.meta.url));
 const fixture = (name) => readFile(path.join(root, "fixtures", name), "utf8");
+const editionKey = (...parts) => `books-edition-v1:${parts.map((part) => Buffer.from(part, "utf8").toString("base64").replace(/=+$/, "")).join(".")}`;
 
 function response(body, status = 200) {
   return {
@@ -210,7 +211,7 @@ test("NovelFrance skips chapters with unproven free status instead of failing th
   assert.deepEqual(Array.from(list, (chapter) => chapter.number), [1, 5]);
 });
 
-test("NovelFrance accepts library identifiers and loads paginated chapter lists four pages at a time", async () => {
+test("NovelFrance accepts library identifiers and loads paginated chapter lists two pages at a time", async () => {
   const details = await fixture("details.json");
   const chapter = (number) => ({
     id: `fixture-chapter-${number}-id`,
@@ -259,7 +260,7 @@ test("NovelFrance accepts library identifiers and loads paginated chapter lists 
   assert.equal(chapters.length, total);
   assert.equal(chapters[0].id, "https://novelfrance.fr/novel/fixture-safe/chapter-1");
   assert.equal(chapters[total - 1].number, total);
-  assert.equal(maxActive, 4);
+  assert.equal(maxActive, 2);
   const chapterCalls = () => calls.filter((url) => new URL(url).pathname === "/api/chapters/fixture-safe");
   assert.equal(chapterCalls().length, 5);
   assert.deepEqual(chapterCalls().map((url) => new URL(url).searchParams.get("skip")).sort(), ["0", "100", "200", "300", "400"]);
@@ -272,6 +273,9 @@ test("NovelFrance accepts library identifiers and loads paginated chapter lists 
     "https%3A%2F%2Fnovelfrance.fr%2Fnovel%2Ffixture-safe",
     "ney73.nvl-fr::fixture-safe",
     "ney73.nvl-fr|fixture-safe",
+    "ney73.novelfrance::fixture-safe",
+    "ney73.novelfrance|fixture-safe",
+    editionKey("ney73.novelfrance", "default", "fixture-safe"),
     "novelfrance:fixture-safe",
     "novelfrance|fixture-safe",
     "novelfrance-fixture-safe",
@@ -360,7 +364,10 @@ test("NovelFrance discovery lists popular and latest feeds with filtering and pa
   ]);
   assert.equal(popFeed.hasMore, true);
 
-  await assert.rejects(() => module.discoveryFeed("trending", 1), /feed is unknown/i);
+  const unknownFeed = await module.discoveryFeed("trending", 1);
+  assert.equal(unknownFeed.items.length, 2);
+  const feedThroughSearch = await module.searchResults("__feed:latest", 1);
+  assert.equal(feedThroughSearch.items.length, 3);
   await assert.rejects(() => module.discoveryFeed("latest", 0), /pagination page is invalid/i);
 });
 
@@ -502,6 +509,9 @@ test("NovelFrance accepts tolerant library keys and chapter references", async (
     "https://novelfrance.fr/api/chapters/fixture-safe/chapter-1",
     "https%3A%2F%2Fnovelfrance.fr%2Fnovel%2Ffixture-safe%2Fchapter-1",
     JSON.stringify({ id: "https://novelfrance.fr/novel/fixture-safe/chapter-1" }),
+    JSON.stringify({ chapterID: "https://novelfrance.fr/novel/fixture-safe/chapter-1", sourceID: "ney73.novelfrance" }),
+    editionKey("ney73.novelfrance", "default", "https://novelfrance.fr/novel/fixture-safe/chapter-1"),
+    "ney73.novelfrance|https://novelfrance.fr/novel/fixture-safe|https://novelfrance.fr/novel/fixture-safe/chapter-1",
   ]) {
     assert.deepEqual(
       JSON.parse(JSON.stringify(await module.extractText(reference))),
