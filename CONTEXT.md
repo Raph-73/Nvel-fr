@@ -7,8 +7,8 @@
 
 | Module (`id` / `familyID`) | Site | Version | Type de contenu | Transport |
 |---|---|---|---|---|
-| `novelfrance` / `novelfrance` (dossier `modules/novelfrance`) | https://novelfrance.fr | 1.0.6 | `text` | API JSON (`/api/...`) via `fetchv2` |
-| `noveldelaube-v1` / `noveldelaube-v1` (dossier `modules/noveldelaube`) | https://noveldelaube.com | 0.3.2 | `text` | HTML parsé via `fetchv2` (cartes, JSON-LD, données flight Next.js) |
+| `novelfrance` / `ney73.novelfrance` (dossier `modules/novelfrance`) | https://novelfrance.fr | 1.0.7 | `text` | API JSON (`/api/...`) via `fetchv2` |
+| `noveldelaube-v1` / `noveldelaube-v1` (dossier `modules/noveldelaube`) | https://noveldelaube.com | 0.3.3 | `text` | HTML parsé via `fetchv2` (cartes, JSON-LD, données flight Next.js) |
 
 Les dossiers des 43 autres modules du dépôt d'origine ont été supprimés : seuls
 les modules listés dans `index.json` sont visibles par l'appli. Détail par module :
@@ -38,6 +38,12 @@ voir `modules/<slug>/manifest.json` (identité, capacités, hôtes, limites).
   (l'URL) ; un slug nu reste le slug. La Bibliothèque, l'écran titre et le lecteur
   gardent ainsi la même clé.
 - `extractText` renvoie `{ title, content }` (forme des modules texte officiels).
+- `familyID` = `ney73.novelfrance` ; l'`id` reste `novelfrance` et `legacyIDs`
+  est conservé. Évite la collision avec l'ancien module officiel retiré
+  `novelfrance` (0.4.2, même `id`) : l'appli réserve un emplacement par
+  `familyID` et résout certaines lignes de Bibliothèque par famille. Effet de
+  bord possible : cache de chapitres et progression de lecture Android indexés
+  par l'ancien `familyID` peuvent se réinitialiser.
 
 ### Spécificités Novel de l'aube (`noveldelaube-v1`)
 - Pas d'API : tout est extrait du HTML (cartes `kado_project`, secours
@@ -55,6 +61,11 @@ voir `modules/<slug>/manifest.json` (identité, capacités, hôtes, limites).
   `/creations_originales/...` sont acceptées.
 - Identité rendue par `extractDetails` : une URL de roman fournie en entrée est
   renvoyée telle quelle ; un slug nu reste le slug.
+- Identifiants tolérants comme NovelFrance : clés composites (`source|slug|uuid`),
+  URL encodées (`%3A%2F%2F`), JSON (`"..."`, `{"id":"..."}`), objets
+  `{id,href,url,slug}`, URL de chapitre acceptées pour détails/chapitres ; UUID
+  opaque ou identifiant vide → dernier roman mémorisé. Chapitre résolu par URL
+  complète, chemin relatif, clé composite ou slug nu déjà vu dans la session.
 - Texte : paragraphes `<p>` des données flight, plus longue séquence retenue,
   mentions boilerplate écartées, plafond 1 Mio ; renvoie `{ title, content }`.
 - Alias d'affichage : `TITLE_ALIASES` (ex. "Saijo no Osewa" → "Rich Girl Caretaker").

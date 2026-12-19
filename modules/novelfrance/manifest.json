@@ -24,7 +24,7 @@
     "path": "modules/novelfrance/index.js",
     "sha256": "02c6d7520ca4c7bced8967a16acc48cfd81b3aa7a06807f068959deb91891715"
   },
-  "familyID": "novelfrance",
+  "familyID": "ney73.novelfrance",
   "icon": {
     "path": "modules/novelfrance/icon.png",
     "sha256": "ea9c480482fe23f4c8cb216c0d7df1664b77daca685b39ae817d57040b392a3f"
@@ -46,5 +46,5 @@
   "releaseTrack": "beta",
   "status": "active",
   "universalLink": "https://novelfrance.fr",
-  "version": "1.0.6"
+  "version": "1.0.7"
 }

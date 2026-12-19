@@ -3,9 +3,9 @@
   "modules": [
     {
       "id": "novelfrance",
-      "familyID": "novelfrance",
+      "familyID": "ney73.novelfrance",
       "name": "NovelFrance",
-      "version": "1.0.6",
+      "version": "1.0.7",
       "language": "fr",
       "contentType": "text",
       "contentRating": "unknown",
@@ -14,7 +14,7 @@
       "sortPriority": 98,
       "manifest": {
         "path": "modules/novelfrance/manifest.json",
-        "sha256": "1806a77d38345ac5470108ff43b08881db6ef1eb8130e8bdddc735fe44f59331"
+        "sha256": "dd91550257699bdf2985db03877e2c4103274028460103569be88afc12b1aa31"
       },
       "icon": {
         "path": "modules/novelfrance/icon.png",
@@ -25,7 +25,7 @@
       "id": "noveldelaube-v1",
       "familyID": "noveldelaube-v1",
       "name": "Novel de l'aube",
-      "version": "0.3.2",
+      "version": "0.3.3",
       "language": "fr",
       "contentType": "text",
       "contentRating": "suggestive",
@@ -33,7 +33,7 @@
       "status": "active",
       "manifest": {
         "path": "modules/noveldelaube/manifest.json",
-        "sha256": "2c46d86fb8e3784d729648bef428436a31ada777292b305fe2d19179f392ed20"
+        "sha256": "1e4120e5027cae4f1fe78369c72935195007abb41c7c52c8e97842a2569d7268"
       },
       "icon": {
         "path": "modules/noveldelaube/icon.png",

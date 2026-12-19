@@ -346,6 +346,66 @@ test("NovelDeLAube fails closed on soft-404 chapter pages instead of returning 4
   );
 });
 
+test("NovelDeLAube accepts composite keys, encoded URLs, JSON identifiers and Chapter URLs", async () => {
+  const novel = await fixture("novel.html");
+  const chapter = await fixture("chapter.html");
+  const module = await load(async (url) => {
+    const parsed = new URL(url);
+    if (parsed.pathname === "/notre_catalogue/Fixture_Dawn_A") return response(novel);
+    if (parsed.pathname === "/notre_catalogue/Fixture_Dawn_A/tome_1/chapitre-un") return response(chapter);
+    throw new Error(`Unexpected URL: ${url}`);
+  });
+  const uuid = "7b0f1d1e-6a57-4c0b-9d2e-4f5a6b7c8d9e";
+  const chapterURL = "https://noveldelaube.com/notre_catalogue/Fixture_Dawn_A/tome_1/chapitre-un";
+  const novelURLValue = "https://noveldelaube.com/notre_catalogue/Fixture_Dawn_A";
+
+  assert.equal((await module.extractDetails("Fixture_Dawn_A")).id, "Fixture_Dawn_A");
+  assert.equal((await module.extractChapters(chapterURL)).length, 3);
+  assert.equal((await module.extractDetails(`noveldelaube-v1|Fixture_Dawn_A|${uuid}`)).id, "Fixture_Dawn_A");
+  assert.equal((await module.extractDetails(JSON.stringify({ id: novelURLValue }))).id, novelURLValue);
+  assert.equal((await module.extractDetails({ url: novelURLValue })).id, novelURLValue);
+  assert.equal((await module.extractDetails(encodeURIComponent(novelURLValue))).id, novelURLValue);
+  // Opaque Library keys and empty identifiers reuse the last validated novel.
+  assert.equal((await module.extractDetails(uuid)).id, "Fixture_Dawn_A");
+  assert.equal((await module.extractDetails("")).id, "Fixture_Dawn_A");
+  assert.equal((await module.extractChapters(uuid)).length, 3);
+
+  const expectedTitle = "Fixture Dawn A - Tome 1 : Chapitre Un";
+  for (const reference of [
+    chapterURL,
+    encodeURIComponent(chapterURL),
+    JSON.stringify(chapterURL),
+    JSON.stringify({ id: chapterURL }),
+    { id: chapterURL },
+    `noveldelaube-v1|${uuid}|${chapterURL}`,
+    "notre_catalogue/Fixture_Dawn_A/tome_1/chapitre-un",
+    "/notre_catalogue/Fixture_Dawn_A/tome_1/chapitre-un",
+    "Fixture_Dawn_A/tome_1/chapitre-un",
+    "Fixture_Dawn_A|tome_1|chapitre-un",
+    "chapitre-un",
+  ]) {
+    const text = await module.extractText(reference);
+    assert.equal(text.title, expectedTitle, String(reference));
+    assert.ok(text.content.includes("Premier paragraphe de fixture."), String(reference));
+  }
+
+  await assert.rejects(() => module.extractText("https://evil.example/notre_catalogue/Fixture_Dawn_A/tome_1/chapitre-un"), /host|identifier/i);
+  await assert.rejects(() => module.extractText("https://noveldelaube.com/autre/route/chapitre-un"), /identifier/i);
+
+  // A fresh runtime cannot guess the novel behind source tokens, UUIDs or a
+  // bare chapter slug.
+  let freshCalls = 0;
+  const fresh = await load(async () => {
+    freshCalls += 1;
+    throw new Error("Unexpected network call");
+  });
+  await assert.rejects(() => fresh.extractDetails("noveldelaube-v1"), /identifier is invalid/i);
+  await assert.rejects(() => fresh.extractDetails(uuid), /identifier is invalid/i);
+  await assert.rejects(() => fresh.extractDetails(""), /identifier is invalid/i);
+  await assert.rejects(() => fresh.extractText("chapitre-un"), /identifier is invalid/i);
+  assert.equal(freshCalls, 0);
+});
+
 test("NovelDeLAube manifest pins the entry and a valid neutral PNG icon", async () => {
   const manifest = JSON.parse(await readFile(path.join(root, "manifest.json"), "utf8"));
   const entry = await readFile(path.join(root, "index.js"));

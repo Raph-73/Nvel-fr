@@ -9,6 +9,26 @@
   const RETRYABLE_STATUS = new Set([408, 425, 429, 500, 502, 503, 504]);
   const SLUG_PATTERN = /^[A-Za-z0-9][A-Za-z0-9_.~-]{0,120}$/;
   const CHAPTER_SLUG_PATTERN = /^[A-Za-z0-9][A-Za-z0-9_.~%-]{0,160}$/;
+  const SOURCE_ID_PREFIXES = ["ney73.noveldelaube-v1", "ney73.noveldelaube", "noveldelaube-v1", "noveldelaube"];
+  // Tokens that identify the source or the record type, never a novel slug.
+  // They must be ignored when a library key glues them next to the slug.
+  const IDENTITY_TOKENS = new Set([
+    "ney73.noveldelaube-v1", "ney73.noveldelaube", "ney73", "noveldelaube-v1", "noveldelaube",
+    "novel", "novels", "work", "book", "title", "source",
+    "notre_catalogue", "creations_originales",
+  ]);
+  const EDITION_TOKENS = new Set([
+    "default", "original", "main", "none", "null", "undefined",
+    "fr", "en", "ja", "ko", "zh", "es", "pt", "it", "de", "ru",
+  ]);
+  // Library rows are sometimes keyed by a local UUID or a composite key such
+  // as "<source>|<slug>|<uuid>". A UUID alone cannot identify a novel on the
+  // site, so the last validated novel of this runtime is used for that reload
+  // case.
+  const OPAQUE_LIBRARY_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+  let lastNovelSlug = "";
+  const knownSlugs = new Set();
+  const knownChapters = new Map();
   const DEFAULT_HEADERS = {
     Accept: "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
     "Accept-Language": "fr-FR,fr;q=0.9,en;q=0.5",
@@ -68,6 +88,31 @@
   // Slugs proven to live under /creations_originales/ (feed rows hand bare
   // slugs, which carry no path).
   const originalSlugs = new Set();
+
+  function decodeSegment(segment) {
+    try {
+      return decodeURIComponent(segment);
+    } catch (_) {
+      return segment;
+    }
+  }
+
+  function rememberSlug(slug) {
+    if (!slug) return "";
+    if (knownSlugs.size > 200) knownSlugs.clear();
+    knownSlugs.add(slug.toLowerCase());
+    lastNovelSlug = slug;
+    return slug;
+  }
+
+  function rememberChapter(novelSlug, chapterSlug, href) {
+    if (!novelSlug || !chapterSlug || !href) return;
+    if (knownChapters.size > 2000) knownChapters.clear();
+    const novel = String(novelSlug).toLowerCase();
+    const chapter = String(chapterSlug).toLowerCase();
+    knownChapters.set(`${novel}|${chapter}`, href);
+    knownChapters.set(chapter, href);
+  }
 
   function sleep(milliseconds) {
     return new Promise((resolve) => {
@@ -135,29 +180,174 @@
     return `${BASE_URL}${CATALOGUE_PATH}/${slug}`;
   }
 
+  // Library rows can wrap the saved identifier in a plain string, a quoted
+  // string, a JSON object, a percent-encoded URL or a source-prefixed value.
+  // Unwrap these forms without ever trusting them as a request URL.
+  function unwrapIdentifier(value) {
+    let current = value;
+    for (let depth = 0; depth < 4; depth += 1) {
+      if (current && typeof current === "object" && !Array.isArray(current)) {
+        const next = [current.id, current.href, current.url, current.slug, current.key, current.value]
+          .find((candidate) => typeof candidate === "string" && candidate.trim());
+        if (!next) return "";
+        current = next;
+        continue;
+      }
+      if (typeof current !== "string") return "";
+      const text = current.trim();
+      if (!text) return "";
+      if ((text.startsWith('"') && text.endsWith('"')) || (text.startsWith("{") && text.endsWith("}"))) {
+        try {
+          const parsed = JSON.parse(text);
+          if (parsed !== current && (typeof parsed === "string" || (parsed && typeof parsed === "object"))) {
+            current = parsed;
+            continue;
+          }
+        } catch (_) {
+          // Not a JSON envelope; keep the raw text.
+        }
+      }
+      if (/%3a/i.test(text) && /%2f/i.test(text)) {
+        try {
+          const decoded = decodeURIComponent(text).trim();
+          if (decoded && decoded !== text) {
+            current = decoded;
+            continue;
+          }
+        } catch (_) {
+          // Not a percent-encoded URL; keep the raw text.
+        }
+      }
+      return text;
+    }
+    return "";
+  }
+
+  function isNovelSlugCandidate(part) {
+    if (!SLUG_PATTERN.test(part)) return false;
+    if (OPAQUE_LIBRARY_ID.test(part)) return false;
+    const lowered = part.toLowerCase();
+    if (IDENTITY_TOKENS.has(lowered) || EDITION_TOKENS.has(lowered)) return false;
+    return !/^(?:tome|chapitre|chapter)[-_]/i.test(part);
+  }
+
+  function slugFromURL(url) {
+    const segments = url.pathname.split("/").filter(Boolean).map(decodeSegment);
+    if (segments.length === 0) return "";
+    const first = segments[0].toLowerCase();
+    // /notre_catalogue/<slug>[/<tome>/<chapter>] and
+    // /creations_originales/<slug>[/<tome>/<chapter>]: a novel URL and any of
+    // its chapter URLs resolve to the same novel slug.
+    if (first === "notre_catalogue" || first === "creations_originales") {
+      const slug = segments[1] || "";
+      return SLUG_PATTERN.test(slug) && !IDENTITY_TOKENS.has(slug.toLowerCase()) ? slug : "";
+    }
+    // /<slug>
+    if (segments.length === 1 && SLUG_PATTERN.test(segments[0]) && !IDENTITY_TOKENS.has(segments[0].toLowerCase())) {
+      return segments[0];
+    }
+    return "";
+  }
+
   function normalizeNovelSlug(value) {
-    if (typeof value !== "string" || !value.trim()) throw new Error("NovelDeLAube identifier is invalid.");
-    const input = value.trim();
-    if (SLUG_PATTERN.test(input)) return input;
+    const input = unwrapIdentifier(value);
+    if (!input) {
+      // A Library reload can drop the identifier it was given with; the last
+      // validated novel of this runtime is then the only safe answer.
+      if (lastNovelSlug) return lastNovelSlug;
+      throw new Error("NovelDeLAube identifier is invalid.");
+    }
+    const lowered = input.toLowerCase();
+    if (IDENTITY_TOKENS.has(lowered)) {
+      if (lastNovelSlug) return lastNovelSlug;
+      throw new Error("NovelDeLAube identifier is invalid.");
+    }
+    for (const prefix of SOURCE_ID_PREFIXES) {
+      for (const separator of ["::", ":", "/", "|"]) {
+        const head = prefix + separator;
+        if (lowered.startsWith(head)) {
+          const rest = input.slice(head.length).trim();
+          if (rest && rest.toLowerCase() !== lowered) return normalizeNovelSlug(rest);
+        }
+      }
+    }
+    // Some saved keys prefix the type of the record: "novel:<slug>".
+    const typed = input.match(/^(?:novel|novels|work|book|title)[:/|]+(.+)$/i);
+    if (typed && typed[1].trim() && typed[1].trim().toLowerCase() !== lowered) {
+      return normalizeNovelSlug(typed[1]);
+    }
+    const base = input.split(/[?#]/, 1)[0].trim();
+    if (!base) {
+      if (lastNovelSlug) return lastNovelSlug;
+      throw new Error("NovelDeLAube identifier is invalid.");
+    }
+    // Opaque Library keys (local UUIDs) cannot name a novel.
+    if (OPAQUE_LIBRARY_ID.test(base)) {
+      if (lastNovelSlug) return lastNovelSlug;
+      throw new Error("NovelDeLAube identifier is invalid.");
+    }
+    if (SLUG_PATTERN.test(base)) {
+      const loweredBase = base.toLowerCase();
+      if (/^(?:tome|chapitre|chapter)[-_]/i.test(base)) {
+        // A bare chapter or tome token is never a novel slug and must never
+        // replace the last remembered novel slug.
+        if (lastNovelSlug) return lastNovelSlug;
+        throw new Error("NovelDeLAube identifier is invalid.");
+      }
+      if (IDENTITY_TOKENS.has(loweredBase) || EDITION_TOKENS.has(loweredBase)) {
+        if (lastNovelSlug) return lastNovelSlug;
+        throw new Error("NovelDeLAube identifier is invalid.");
+      }
+      return base;
+    }
+    // A novel URL can sit inside a longer library key. Accept it only when
+    // the host is exactly noveldelaube.com (or one of its subdomains).
+    const embedded = input.match(/(?:^|[^a-z0-9.-])(?:https?:\/\/)?(?:[a-z0-9-]+\.)*noveldelaube\.com(?::\d+)?\/(?:notre_catalogue|creations_originales)\/([A-Za-z0-9][A-Za-z0-9_.~-]{0,120})/i);
+    if (embedded) return embedded[1];
+    const parts = input.split(/[|,;]+/).map((part) => part.trim()).filter(Boolean);
+    if (parts.length > 1) {
+      const candidates = parts.filter(isNovelSlugCandidate);
+      // A slug already validated by this runtime always wins over unknown
+      // tokens glued next to it by a Library key.
+      const knownPart = candidates.find((part) => knownSlugs.has(part.toLowerCase()));
+      if (knownPart) return knownPart;
+      // Otherwise take the last plausible slug, skipping trailing edition or
+      // language tokens such as "noveldelaube-v1|slug|default".
+      const slugPart = [...candidates].reverse()[0];
+      if (slugPart) return slugPart;
+      for (const part of parts) {
+        const embeddedPart = part.match(/noveldelaube\.com(?::\d+)?\/(?:notre_catalogue|creations_originales)\/([A-Za-z0-9][A-Za-z0-9_.~-]{0,120})/i);
+        if (embeddedPart) return embeddedPart[1];
+      }
+      if (parts.some((part) => OPAQUE_LIBRARY_ID.test(part)) && lastNovelSlug) return lastNovelSlug;
+    }
+    // Relative chapter reference: "<slug>/tome_1/chapitre-un" or "<slug>/chapitre-un".
+    const relativeChapter = base.match(/^([A-Za-z0-9][A-Za-z0-9_.~-]{0,120})\/(?:(?:tome_\d+|(?:chapitre|chapter)[-_][^/]+)\/)*(?:tome_\d+|(?:chapitre|chapter)[-_][^/]+)\/?$/i);
+    if (relativeChapter) return relativeChapter[1];
+    let candidate = input;
+    if (candidate.startsWith("//")) candidate = `https:${candidate}`;
+    else if (!/^[a-z][a-z0-9+.-]*:\/\//i.test(candidate) && /^(?:www\.)?noveldelaube\.com(?:\/|$)/i.test(candidate)) {
+      candidate = `https://${candidate}`;
+    }
     let url;
     try {
-      url = new URL(input, BASE_URL);
+      url = new URL(candidate, BASE_URL);
     } catch (_) {
       throw new Error("NovelDeLAube identifier is invalid.");
     }
-    if (url.protocol !== "https:" || !allowedHost(url.hostname) || url.hash) {
+    if (url.protocol !== "https:" || !allowedHost(url.hostname)) {
       throw new Error("NovelDeLAube identifier host or URL is not allowed.");
     }
-    const segments = url.pathname.split("/").filter(Boolean);
-    if (segments.length === 0 || !SLUG_PATTERN.test(segments[segments.length - 1])) {
-      throw new Error("NovelDeLAube identifier is not a novel URL.");
-    }
-    return segments[segments.length - 1];
+    url.hash = "";
+    const slug = slugFromURL(url);
+    if (slug) return slug;
+    throw new Error("NovelDeLAube identifier is not a novel URL.");
   }
 
   function novelPageURL(value) {
     const slug = normalizeNovelSlug(value);
-    if (String(value).includes(ORIGINALS_PATH) || originalSlugs.has(slug.toLowerCase())) {
+    const input = unwrapIdentifier(value);
+    if (input.includes(ORIGINALS_PATH) || originalSlugs.has(slug.toLowerCase())) {
       return `${BASE_URL}${ORIGINALS_PATH}/${slug}`;
     }
     return novelURL(slug);
@@ -168,13 +358,19 @@
   // a novel URL gets that URL back; a caller that passes the bare slug keeps
   // the slug.
   function novelIdentity(value, slug) {
-    const input = typeof value === "string" ? value.trim() : "";
+    const input = unwrapIdentifier(value);
     if (!input) return slug;
     if (/^(?:https?:)?\/\//i.test(input) || /^(?:www\.)?noveldelaube\.com(?:\/|$)/i.test(input)) {
       const candidate = input.startsWith("//") ? `https:${input}`
         : /^[a-z][a-z0-9+.-]*:\/\//i.test(input) ? input : `https://${input}`;
       const absolute = absoluteURL(candidate);
-      if (absolute) return absolute;
+      if (absolute) {
+        try {
+          if (slugFromURL(new URL(absolute)).toLowerCase() === slug.toLowerCase()) return absolute;
+        } catch (_) {
+          // Not a novel URL; keep the slug.
+        }
+      }
     }
     return slug;
   }
@@ -197,33 +393,111 @@
     }
   }
 
-  function normalizeChapterReference(value) {
-    if (typeof value !== "string" || !value.trim()) throw new Error("NovelDeLAube chapter identifier is invalid.");
-    let url;
-    try {
-      url = new URL(value.trim(), BASE_URL);
-    } catch (_) {
-      throw new Error("NovelDeLAube chapter identifier is invalid.");
-    }
-    if (url.protocol !== "https:" || !allowedHost(url.hostname) || url.hash) {
+  function chapterReferenceFromURL(url) {
+    if (url.protocol !== "https:" || !allowedHost(url.hostname)) {
       throw new Error("NovelDeLAube chapter host or URL is not allowed.");
     }
-    const segments = url.pathname.split("/").filter(Boolean).map((segment) => {
-      try {
-        return decodeURIComponent(segment);
-      } catch (_) {
-        return segment;
-      }
-    });
+    const segments = url.pathname.split("/").filter(Boolean).map(decodeSegment);
     if (segments.length < 3 || (segments[0] !== "notre_catalogue" && segments[0] !== "creations_originales")) {
       throw new Error("NovelDeLAube identifier is not a chapter URL.");
     }
-    const novelSlug = segments[1];
+    const novelSlug = segments[1] || "";
     const chapterSlug = segments[segments.length - 1];
-    if (!SLUG_PATTERN.test(novelSlug) || !CHAPTER_SLUG_PATTERN.test(chapterSlug)) {
+    if (!SLUG_PATTERN.test(novelSlug) || IDENTITY_TOKENS.has(novelSlug.toLowerCase()) || !CHAPTER_SLUG_PATTERN.test(chapterSlug)) {
       throw new Error("NovelDeLAube chapter identifier is invalid.");
     }
     return { novelSlug, chapterSlug, href: url.toString().split("#")[0] };
+  }
+
+  // Library rows, route parameters and saved references can hand back the
+  // chapter URL as a plain string, a quoted JSON string, a JSON object, a
+  // percent-encoded URL, a composite key or a relative path. All of these
+  // resolve to the same chapter reference.
+  function normalizeChapterReference(value) {
+    const input = unwrapIdentifier(value);
+    if (!input) throw new Error("NovelDeLAube chapter identifier is invalid.");
+    const clean = input.split(/[?#]/, 1)[0].trim();
+    if (!clean) throw new Error("NovelDeLAube chapter identifier is invalid.");
+    const parseURL = (candidate) => {
+      let url;
+      try {
+        url = new URL(candidate, `${BASE_URL}/`);
+      } catch (_) {
+        throw new Error("NovelDeLAube chapter identifier is invalid.");
+      }
+      url.hash = "";
+      return chapterReferenceFromURL(url);
+    };
+    if (/^(?:https?:)?\/\//i.test(clean) || /^(?:www\.)?noveldelaube\.com(?:\/|$)/i.test(clean)) {
+      const candidate = clean.startsWith("//") ? `https:${clean}`
+        : /^[a-z][a-z0-9+.-]*:\/\//i.test(clean) ? clean : `https://${clean}`;
+      return parseURL(candidate);
+    }
+    // A chapter URL can sit inside a composite Library key such as
+    // "noveldelaube-v1|<uuid>|https://noveldelaube.com/.../chapitre-un".
+    const embedded = clean.match(/(?:www\.)?noveldelaube\.com(?::\d+)?\/(?:notre_catalogue|creations_originales)\/[A-Za-z0-9][A-Za-z0-9_.~%-]*(?:\/[A-Za-z0-9][A-Za-z0-9_.~%-]*){2,}/i);
+    if (embedded) return parseURL(`https://${embedded[0]}`);
+    const parts = clean.split(/[|,;]+/).map((part) => part.trim()).filter(Boolean);
+    if (parts.length > 1) {
+      for (const part of parts) {
+        if (/^(?:https?:)?\/\//i.test(part) || /^(?:www\.)?noveldelaube\.com(?:\/|$)/i.test(part)) {
+          const candidate = part.startsWith("//") ? `https:${part}`
+            : /^[a-z][a-z0-9+.-]*:\/\//i.test(part) ? part : `https://${part}`;
+          return parseURL(candidate);
+        }
+      }
+      for (const part of parts) {
+        if (/^\/?(?:notre_catalogue|creations_originales)\//i.test(part)) return parseURL(part);
+      }
+      const novelIndex = parts.findIndex((part) => isNovelSlugCandidate(part));
+      if (novelIndex >= 0) {
+        const novelSlug = parts[novelIndex];
+        const tail = parts.slice(novelIndex + 1).filter((part) => {
+          const lower = part.toLowerCase();
+          return !IDENTITY_TOKENS.has(lower) && !EDITION_TOKENS.has(lower) &&
+            !OPAQUE_LIBRARY_ID.test(part) && !SOURCE_ID_PREFIXES.includes(lower);
+        });
+        if (tail.length > 0 && tail.every((part) => CHAPTER_SLUG_PATTERN.test(part))) {
+          const chapterSlug = tail[tail.length - 1];
+          const known = knownChapters.get(`${novelSlug.toLowerCase()}|${chapterSlug.toLowerCase()}`);
+          if (known) return parseURL(known);
+          const prefix = clean.includes(ORIGINALS_PATH) || originalSlugs.has(novelSlug.toLowerCase())
+            ? ORIGINALS_PATH
+            : CATALOGUE_PATH;
+          try {
+            return parseURL(`${prefix}/${novelSlug}/${tail.join("/")}`);
+          } catch (_) {
+            // Fall through to the generic error below.
+          }
+        }
+      }
+    }
+    // Root-relative or plain catalogue path:
+    // "notre_catalogue/<slug>/tome_1/chapitre-un".
+    if (!/^[a-z][a-z0-9+.-]*:/i.test(clean) && /^\/?(?:notre_catalogue|creations_originales)\//i.test(clean)) {
+      return parseURL(clean);
+    }
+    // Relative chapter reference without the catalogue prefix:
+    // "<slug>/tome_1/chapitre-un" or "<slug>/chapitre-un".
+    const relative = clean.match(/^([A-Za-z0-9][A-Za-z0-9_.~-]{0,120})\/(.+)$/);
+    if (relative && SLUG_PATTERN.test(relative[1]) && !IDENTITY_TOKENS.has(relative[1].toLowerCase())) {
+      const novelSlug = relative[1];
+      const prefix = clean.includes(ORIGINALS_PATH) || originalSlugs.has(novelSlug.toLowerCase())
+        ? ORIGINALS_PATH
+        : CATALOGUE_PATH;
+      try {
+        return parseURL(`${prefix}/${novelSlug}/${relative[2]}`);
+      } catch (_) {
+        // Fall through to the generic error below.
+      }
+    }
+    // A bare chapter slug ("chapitre-un") resolves only if this runtime has
+    // already seen its chapter URL.
+    if (CHAPTER_SLUG_PATTERN.test(clean)) {
+      const known = knownChapters.get(clean.toLowerCase());
+      if (known) return parseURL(known);
+    }
+    throw new Error("NovelDeLAube chapter identifier is invalid.");
   }
 
   function isChallengePage(body) {
@@ -558,6 +832,7 @@
   async function extractDetails(id) {
     const slug = normalizeNovelSlug(id);
     const identity = novelIdentity(id, slug);
+    rememberSlug(slug);
     const cacheKey = slug.toLowerCase();
     if (detailsCache.has(cacheKey)) {
       const cached = detailsCache.get(cacheKey);
@@ -681,6 +956,7 @@
 
   async function extractChapters(id) {
     const slug = normalizeNovelSlug(id);
+    rememberSlug(slug);
     const cacheKey = slug.toLowerCase();
     if (chaptersCache.has(cacheKey)) return chaptersCache.get(cacheKey);
     await extractDetails(id);
@@ -716,6 +992,7 @@
       if (seen.has(chapter.ref.href)) continue;
       seen.add(chapter.ref.href);
       number += 1;
+      rememberChapter(chapter.ref.novelSlug, chapter.ref.chapterSlug, chapter.ref.href);
       output.push({
         id: chapter.ref.href,
         href: chapter.ref.href,
@@ -822,6 +1099,8 @@
   async function extractText(reference) {
     const ref = normalizeChapterReference(reference);
     if (ref.href.includes(ORIGINALS_PATH)) originalSlugs.add(ref.novelSlug.toLowerCase());
+    rememberSlug(ref.novelSlug);
+    rememberChapter(ref.novelSlug, ref.chapterSlug, ref.href);
     await extractDetails(ref.novelSlug);
     const html = await requestHTML(ref.href);
     if (!html.includes(ref.chapterSlug)) throw new Error("NovelDeLAube returned mismatched chapter content.");
