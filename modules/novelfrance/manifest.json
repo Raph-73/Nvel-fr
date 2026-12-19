@@ -22,20 +22,20 @@
   "contractVersion": 1,
   "entry": {
     "path": "modules/novelfrance/index.js",
-    "sha256": "e727b574f80c8d290a7bc2c385920a407c7e74a5e3661b0a8b9b87cf04c2db79"
+    "sha256": "d54b8ad7e25f9c944f4e5a6eefe0e5eee8db4ae5b4a42c0c098edde419ac3e63"
   },
   "familyID": "novelfrance",
   "icon": {
     "path": "modules/novelfrance/icon.png",
     "sha256": "ea9c480482fe23f4c8cb216c0d7df1664b77daca685b39ae817d57040b392a3f"
   },
-  "id": "ney73.nvl-fr",
+  "id": "novelfrance",
   "language": "fr",
   "legacyIDs": [
-    "novelfrance"
+    "ney73.nvl-fr"
   ],
   "limits": {
-    "cacheTTLSeconds": 86400,
+    "cacheTTLSeconds": 900,
     "maxConcurrentRequests": 4,
     "maxResponseBytes": 8388608,
     "maxScriptBytes": 524288,
@@ -46,5 +46,5 @@
   "releaseTrack": "beta",
   "status": "active",
   "universalLink": "https://novelfrance.fr",
-  "version": "1.0.2"
+  "version": "1.0.3"
 }

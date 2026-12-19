@@ -7,14 +7,14 @@
 
 | Module (`id` / `familyID`) | Site | Version | Type de contenu | Transport |
 |---|---|---|---|---|
-| `ney73.nvl-fr` / `novelfrance` (dossier `modules/novelfrance`) | https://novelfrance.fr | 0.4.1 | `text` | API JSON (`/api/...`) via `fetchv2` |
+| `novelfrance` / `novelfrance` (dossier `modules/novelfrance`) | https://novelfrance.fr | 1.0.3 | `text` | API JSON (`/api/...`) via `fetchv2` |
 | `noveldelaube-v1` / `noveldelaube-v1` (dossier `modules/noveldelaube`) | https://noveldelaube.com | 0.3.0 | `text` | HTML parsé via `fetchv2` (cartes, JSON-LD, données flight Next.js) |
 
 Les dossiers des 43 autres modules du dépôt d'origine ont été supprimés : seuls
 les modules listés dans `index.json` sont visibles par l'appli. Détail par module :
 voir `modules/<slug>/manifest.json` (identité, capacités, hôtes, limites).
 
-### Spécificités NovelFrance (`ney73.nvl-fr`)
+### Spécificités NovelFrance (`novelfrance`)
 - Recherche côté serveur (`/api/search`) + repli : si une requête multi-mots rend
   0 résultat, réessai mot à mot avec intersection stricte (ET préservé).
 - Découverte : flux `popular` (`/api/novels?sort=views`) + `latest`.
@@ -61,7 +61,8 @@ reports/                          # rapports générés (non versionnés comme s
 
 `index.json` → `modules/<slug>/manifest.json` → `index.js` + `icon.png` : chaque
 niveau épingle le suivant par SHA-256. `legacyIDs` conserve les anciens
-identifiants (`novelfrance` pour `ney73.nvl-fr`).
+identifiants (`ney73.nvl-fr` pour `novelfrance`, identifiant d'origine des
+lignes Bibliothèque).
 
 ## Règles de versioning (semver)
 

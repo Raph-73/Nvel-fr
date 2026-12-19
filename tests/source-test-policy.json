@@ -1,7 +1,7 @@
 {
   "schemaVersion": 1,
   "modules": {
-    "ney73.nvl-fr": {
+    "novelfrance": {
       "chapterScope": "api"
     },
     "noveldelaube-v1": {

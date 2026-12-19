@@ -239,7 +239,14 @@ test("NovelFrance accepts library identifiers and loads paginated chapter lists 
     "https://www.novelfrance.fr/novel/fixture-safe/chapter-12?from=library#top",
     "https%3A%2F%2Fnovelfrance.fr%2Fnovel%2Ffixture-safe",
     "ney73.nvl-fr::fixture-safe",
+    "ney73.nvl-fr|fixture-safe",
     "novelfrance:fixture-safe",
+    "novelfrance|fixture-safe",
+    "novelfrance-fixture-safe",
+    "novelfrance:novel:fixture-safe",
+    "work:fixture-safe",
+    "cle|novelfrance|fixture-safe",
+    "lien=https://novelfrance.fr/novel/fixture-safe/chapter-4",
     "novelfrance.fr/novel/fixture-safe",
     "/novel/fixture-safe/chapter-1",
     "fixture-safe/chapter-12",
@@ -367,6 +374,9 @@ test("NovelFrance manifest pins the entry and a valid neutral PNG icon", async (
   const icon = await readFile(path.join(root, "icon.png"));
   const sha256 = (bytes) => createHash("sha256").update(bytes).digest("hex");
 
+  assert.equal(manifest.id, "novelfrance");
+  assert.equal(manifest.familyID, "novelfrance");
+  assert.deepEqual(Array.from(manifest.legacyIDs), ["ney73.nvl-fr"]);
   assert.equal(manifest.entry.path, "modules/novelfrance/index.js");
   assert.equal(manifest.entry.sha256, sha256(entry));
   assert.equal(manifest.icon.path, "modules/novelfrance/icon.png");

@@ -14,6 +14,12 @@
   const CHAPTER_FETCH_CONCURRENCY = 4;
   const MAX_CHAPTER_PAGES = 200;
   const SOURCE_ID_PREFIXES = ["ney73.nvl-fr", "novelfrance"];
+  // Tokens that identify the source or the record type, never a novel slug.
+  // They must be ignored when a library key glues them next to the slug.
+  const IDENTITY_TOKENS = new Set([
+    "ney73.nvl-fr", "ney73", "nvl-fr", "novelfrance",
+    "novel", "novels", "work", "book", "title", "source",
+  ]);
   // Library rows are sometimes keyed by a local UUID or a composite key such as
   // "<source>|<slug>|<uuid>". A UUID alone cannot identify a novel on the site,
   // so the last validated novel of this runtime is used for that reload case.
@@ -210,7 +216,7 @@
     if (!input) throw new Error("NovelFrance identifier is invalid.");
     const lowered = input.toLowerCase();
     for (const prefix of SOURCE_ID_PREFIXES) {
-      for (const separator of ["::", ":", "/", "|"]) {
+      for (const separator of ["::", ":", "/", "|", "-", "_"]) {
         const head = prefix + separator;
         if (lowered.startsWith(head)) {
           const rest = input.slice(head.length).trim();
@@ -218,16 +224,32 @@
         }
       }
     }
+    // Some saved keys prefix the type of the record: "novel:<slug>".
+    const typed = input.match(/^(?:novel|novels|work|book|title)[:/|]+(.+)$/i);
+    if (typed && typed[1].trim() && typed[1].trim().toLowerCase() !== lowered) {
+      return normalizeNovelSlug(typed[1]);
+    }
     const base = input.split(/[?#]/, 1)[0].trim();
     if (OPAQUE_LIBRARY_ID.test(base)) {
       if (lastNovelSlug) return lastNovelSlug;
       throw new Error("NovelFrance identifier is invalid.");
     }
     if (NOVEL_SLUG_PATTERN.test(base)) return base.toLowerCase();
+    // A novel URL can sit inside a longer library key. Accept it only when
+    // the host is exactly novelfrance.fr (or one of its subdomains).
+    const embedded = input.match(/(?:^|[^a-z0-9.-])(?:https?:\/\/)?(?:[a-z0-9-]+\.)*novelfrance\.fr(?::\d+)?\/(?:novel|api\/novels|api\/chapters)\/([a-z0-9][a-z0-9-]{1,180})/i);
+    if (embedded) return embedded[1].toLowerCase();
     const parts = input.split(/[|,;]+/).map((part) => part.trim()).filter(Boolean);
     if (parts.length > 1) {
-      const slugPart = parts.find((part) => NOVEL_SLUG_PATTERN.test(part) && !/^chapter-/i.test(part));
+      const slugPart = [...parts].reverse().find((part) => NOVEL_SLUG_PATTERN.test(part)
+        && !/^chapter-/i.test(part)
+        && !OPAQUE_LIBRARY_ID.test(part)
+        && !IDENTITY_TOKENS.has(part.toLowerCase()));
       if (slugPart) return slugPart.toLowerCase();
+      for (const part of parts) {
+        const embeddedPart = part.match(/novelfrance\.fr(?::\d+)?\/(?:novel|api\/novels|api\/chapters)\/([a-z0-9][a-z0-9-]{1,180})/i);
+        if (embeddedPart) return embeddedPart[1].toLowerCase();
+      }
       if (parts.some((part) => OPAQUE_LIBRARY_ID.test(part)) && lastNovelSlug) return lastNovelSlug;
     }
     // Relative chapter reference such as "<slug>/chapter-12" or "<slug>:chapter-12".
