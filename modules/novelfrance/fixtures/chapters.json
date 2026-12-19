@@ -27,7 +27,7 @@
   ],
   "total": 3,
   "skip": 0,
-  "take": 50,
+  "take": 100,
   "order": "asc",
   "search": null,
   "hasMore": false

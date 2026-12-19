@@ -167,6 +167,62 @@ test("NovelFrance excludes premium chapters and rejects malformed chapter pagina
   await assert.rejects(() => badHasMoreModule.extractChapters("fixture-safe"), /pagination metadata was invalid/i);
 });
 
+test("NovelFrance accepts library chapter URLs and loads paginated chapter lists two pages at a time", async () => {
+  const details = await fixture("details.json");
+  const chapter = (number) => ({
+    id: `fixture-chapter-${number}-id`,
+    slug: `chapter-${number}`,
+    chapterNumber: number,
+    title: `Chapter ${number}`,
+    isPremium: false,
+    freeAt: null,
+  });
+  const page = (skip, total, chapters) => response(JSON.stringify({
+    chapters,
+    total,
+    skip,
+    take: 100,
+    order: "asc",
+    search: null,
+    hasMore: skip + 100 < total,
+  }));
+  const pages = {
+    0: page(0, 250, Array.from({ length: 100 }, (_, index) => chapter(index + 1))),
+    100: page(100, 250, Array.from({ length: 100 }, (_, index) => chapter(index + 101))),
+    200: page(200, 250, [chapter(201), chapter(202), chapter(202)]),
+  };
+  const calls = [];
+  let active = 0;
+  let maxActive = 0;
+  const module = await load(async (url) => {
+    calls.push(url);
+    const parsed = new URL(url);
+    if (parsed.pathname === "/api/novels/fixture-safe") return response(details);
+    if (parsed.pathname === "/api/chapters/fixture-safe") {
+      active += 1;
+      maxActive = Math.max(maxActive, active);
+      await new Promise((resolve) => setTimeout(resolve, 5));
+      active -= 1;
+      assert.equal(parsed.searchParams.get("take"), "100");
+      return pages[Number(parsed.searchParams.get("skip"))];
+    }
+    throw new Error(`Unexpected URL: ${url}`);
+  });
+
+  const chapters = await module.extractChapters("https://novelfrance.fr/novel/fixture-safe/chapter-1");
+  assert.equal(chapters.length, 202);
+  assert.equal(chapters[0].id, "https://novelfrance.fr/novel/fixture-safe/chapter-1");
+  assert.equal(chapters[201].number, 202);
+  assert.equal(maxActive, 2);
+  const chapterCalls = () => calls.filter((url) => new URL(url).pathname === "/api/chapters/fixture-safe");
+  assert.equal(chapterCalls().length, 3);
+  assert.deepEqual(chapterCalls().map((url) => new URL(url).searchParams.get("skip")).sort(), ["0", "100", "200"]);
+
+  const cached = await module.extractChapters("fixture-safe");
+  assert.equal(cached.length, 202);
+  assert.equal(chapterCalls().length, 3);
+});
+
 test("NovelFrance discovery lists popular and latest feeds with filtering and pagination", async () => {
   const fixtures = {
     popular: await fixture("discovery-popular.json"),

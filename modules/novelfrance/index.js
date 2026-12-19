@@ -4,10 +4,14 @@
   const BASE_URL = "https://novelfrance.fr";
   const API_URL = `${BASE_URL}/api`;
   const SEARCH_PAGE_SIZE = 20;
-  const CHAPTER_PAGE_SIZE = 50;
+  // The site API caps pages at 100 chapters; larger asks are clamped to 100.
+  // Long novels (3200+ chapters) need a bounded number of requests so the
+  // chapter screen opens quickly, including when the app reloads it.
+  const CHAPTER_PAGE_SIZE = 100;
+  const CHAPTER_FETCH_CONCURRENCY = 2;
   const MAX_CHAPTER_PAGES = 200;
   const MAX_RESPONSE_BYTES = 8 * 1024 * 1024;
-  const RETRYABLE_STATUS = new Set([408, 425, 429, 500, 502, 503, 504]);
+  const RETRYABLE_STATUS = new Set([403, 408, 425, 429, 500, 502, 503, 504]);
   const NOVEL_SLUG_PATTERN = /^[a-z0-9][a-z0-9-]{1,180}$/i;
   const CHAPTER_SLUG_PATTERN = /^[a-z0-9][a-z0-9-]{0,180}$/i;
   const DEFAULT_HEADERS = {
@@ -41,7 +45,9 @@
     "lime",
   ];
   const detailsCache = new Map();
+  const detailsLoads = new Map();
   const chaptersCache = new Map();
+  const chaptersLoads = new Map();
 
   function sleep(milliseconds) {
     return new Promise((resolve) => {
@@ -108,6 +114,7 @@
   function normalizeNovelSlug(value) {
     if (typeof value !== "string") throw new Error("NovelFrance identifier is invalid.");
     const input = value.trim();
+    if (!input) throw new Error("NovelFrance identifier is invalid.");
     if (NOVEL_SLUG_PATTERN.test(input)) return input.toLowerCase();
     let url;
     try {
@@ -115,10 +122,12 @@
     } catch (_) {
       throw new Error("NovelFrance identifier is invalid.");
     }
-    if (url.protocol !== "https:" || !allowedHost(url.hostname) || url.search || url.hash) {
+    if (url.protocol !== "https:" || !allowedHost(url.hostname)) {
       throw new Error("NovelFrance identifier host or URL is not allowed.");
     }
-    const match = url.pathname.match(/^\/novel\/([a-z0-9][a-z0-9-]{1,180})\/?$/i);
+    // Library rows and reader navigation can hand back the novel URL or one
+    // of its chapter URLs; both resolve to the same novel slug.
+    const match = url.pathname.match(/^\/novel\/([a-z0-9][a-z0-9-]{1,180})(?:\/[a-z0-9][a-z0-9-]{0,180})?\/?$/i);
     if (!match) throw new Error("NovelFrance identifier is not a novel URL.");
     return match[1].toLowerCase();
   }
@@ -442,27 +451,36 @@
   async function extractDetails(id) {
     const slug = normalizeNovelSlug(id);
     if (detailsCache.has(slug)) return detailsCache.get(slug);
-    const novel = await requestJSON(`${API_URL}/novels/${encodeURIComponent(slug)}`);
-    if (!novel || String(novel.slug || "").toLowerCase() !== slug) throw new Error("NovelFrance returned mismatched novel details.");
-    const genres = assertSafeNovel(novel);
-    const href = novelURL(slug);
-    const author = cleanText(novel.author);
-    const title = cleanText(novel.title);
-    const details = {
-      id: slug,
-      href,
-      url: href,
-      title,
-      description: cleanText(novel.description),
-      image: absoluteURL(novel.coverImage),
-      author,
-      authors: author ? [author] : [],
-      genres,
-      status: cleanText(novel.status),
-      language: "fr",
-    };
-    detailsCache.set(slug, details);
-    return details;
+    if (detailsLoads.has(slug)) return detailsLoads.get(slug);
+    const load = (async () => {
+      const novel = await requestJSON(`${API_URL}/novels/${encodeURIComponent(slug)}`);
+      if (!novel || String(novel.slug || "").toLowerCase() !== slug) throw new Error("NovelFrance returned mismatched novel details.");
+      const genres = assertSafeNovel(novel);
+      const href = novelURL(slug);
+      const author = cleanText(novel.author);
+      const title = cleanText(novel.title);
+      const details = {
+        id: slug,
+        href,
+        url: href,
+        title,
+        description: cleanText(novel.description),
+        image: absoluteURL(novel.coverImage),
+        author,
+        authors: author ? [author] : [],
+        genres,
+        status: cleanText(novel.status),
+        language: "fr",
+      };
+      detailsCache.set(slug, details);
+      return details;
+    })();
+    detailsLoads.set(slug, load);
+    try {
+      return await load;
+    } finally {
+      detailsLoads.delete(slug);
+    }
   }
 
   function normalizedChapter(chapter, slug) {
@@ -487,41 +505,74 @@
     };
   }
 
-  async function extractChapters(id) {
-    const slug = normalizeNovelSlug(id);
-    if (chaptersCache.has(slug)) return chaptersCache.get(slug);
-    await extractDetails(slug);
+  async function requestChapterPage(slug, skip) {
+    const payload = await requestJSON(`${API_URL}/chapters/${encodeURIComponent(slug)}?skip=${skip}&take=${CHAPTER_PAGE_SIZE}&order=asc`);
+    if (!payload || !Array.isArray(payload.chapters)) throw new Error("NovelFrance returned no chapter list.");
+    if (typeof payload.hasMore !== "boolean" || !Number.isSafeInteger(payload.skip) || payload.skip < 0 ||
+      !Number.isSafeInteger(payload.take) || payload.take <= 0 || !Number.isSafeInteger(payload.total) || payload.total < 0 ||
+      payload.order !== "asc") {
+      throw new Error("NovelFrance chapter pagination metadata was invalid.");
+    }
+    if (payload.skip !== skip) throw new Error("NovelFrance chapter pagination cursor was invalid.");
+    const expectedHasMore = payload.skip + payload.take < payload.total;
+    if (payload.hasMore !== expectedHasMore) throw new Error("NovelFrance chapter pagination metadata was inconsistent.");
+    if (payload.hasMore && payload.chapters.length === 0) throw new Error("NovelFrance chapter pagination made no progress.");
+    return payload;
+  }
+
+  async function loadChapters(slug) {
     const output = [];
     const seen = new Set();
-    let skip = 0;
-    let pageCount = 0;
-    let hasMore = true;
-    while (hasMore) {
-      pageCount += 1;
-      if (pageCount > MAX_CHAPTER_PAGES) throw new Error("NovelFrance chapter list exceeded the safety limit.");
-      const payload = await requestJSON(`${API_URL}/chapters/${encodeURIComponent(slug)}?skip=${skip}&take=${CHAPTER_PAGE_SIZE}&order=asc`);
-      if (!payload || !Array.isArray(payload.chapters)) throw new Error("NovelFrance returned no chapter list.");
-      if (typeof payload.hasMore !== "boolean" || !Number.isSafeInteger(payload.skip) || payload.skip < 0 ||
-        !Number.isSafeInteger(payload.take) || payload.take <= 0 || !Number.isSafeInteger(payload.total) || payload.total < 0 ||
-        payload.order !== "asc") {
-        throw new Error("NovelFrance chapter pagination metadata was invalid.");
-      }
-      if (payload.skip !== skip) throw new Error("NovelFrance chapter pagination cursor was invalid.");
-      const expectedHasMore = payload.skip + payload.take < payload.total;
-      if (payload.hasMore !== expectedHasMore) throw new Error("NovelFrance chapter pagination metadata was inconsistent.");
-      if (payload.hasMore && payload.chapters.length === 0) throw new Error("NovelFrance chapter pagination made no progress.");
+    const collect = (payload) => {
       for (const chapter of payload.chapters) {
         const normalized = normalizedChapter(chapter, slug);
         if (!normalized || seen.has(normalized.id)) continue;
         seen.add(normalized.id);
         output.push(normalized);
       }
-      hasMore = payload.hasMore;
-      skip += payload.take;
+    };
+    // Details validation and the first chapter page travel together, then the
+    // remaining pages are fetched in pairs (the manifest allows 2 concurrent
+    // requests) so a 3000+ chapter novel does not stall the chapter screen.
+    const [, first] = await Promise.all([extractDetails(slug), requestChapterPage(slug, 0)]);
+    collect(first);
+    const take = first.take;
+    let pageCount = 1;
+    let nextSkip = first.skip + take;
+    let lastHasMore = first.hasMore;
+    let remainingPages = Math.max(0, Math.ceil(first.total / take) - 1);
+    while (remainingPages > 0 || lastHasMore) {
+      const batchSize = Math.min(CHAPTER_FETCH_CONCURRENCY, Math.max(1, remainingPages));
+      if (pageCount + batchSize > MAX_CHAPTER_PAGES) throw new Error("NovelFrance chapter list exceeded the safety limit.");
+      const skips = Array.from({ length: batchSize }, (_, index) => nextSkip + index * take);
+      const payloads = await Promise.all(skips.map((skip) => requestChapterPage(slug, skip)));
+      for (const payload of payloads) {
+        if (payload.take !== take) throw new Error("NovelFrance chapter pagination metadata was inconsistent.");
+        collect(payload);
+      }
+      pageCount += payloads.length;
+      const last = payloads[payloads.length - 1];
+      nextSkip = last.skip + last.take;
+      lastHasMore = last.hasMore;
+      remainingPages = Math.max(0, Math.ceil(last.total / take) - Math.ceil(nextSkip / take));
     }
     output.sort((left, right) => left.number - right.number || left.id.localeCompare(right.id));
-    chaptersCache.set(slug, output);
     return output;
+  }
+
+  async function extractChapters(id) {
+    const slug = normalizeNovelSlug(id);
+    if (chaptersCache.has(slug)) return chaptersCache.get(slug);
+    if (chaptersLoads.has(slug)) return chaptersLoads.get(slug);
+    const load = loadChapters(slug);
+    chaptersLoads.set(slug, load);
+    try {
+      const chapters = await load;
+      chaptersCache.set(slug, chapters);
+      return chapters;
+    } finally {
+      chaptersLoads.delete(slug);
+    }
   }
 
   async function extractText(reference) {
