@@ -24,7 +24,7 @@
     "path": "modules/novelfrance/index.js",
     "sha256": "a99ba861c4915ecd6efcdefd67f6e113a4af72ac7d67ed5cac81edf3589d9fa2"
   },
-  "familyID": "ney73.novelfrance",
+  "familyID": "novelfrance",
   "icon": {
     "path": "modules/novelfrance/icon.png",
     "sha256": "ea9c480482fe23f4c8cb216c0d7df1664b77daca685b39ae817d57040b392a3f"
@@ -32,6 +32,8 @@
   "id": "novelfrance",
   "language": "fr",
   "legacyIDs": [
+    "novelfrance",
+    "ney73.novelfrance",
     "ney73.nvl-fr"
   ],
   "limits": {
@@ -46,5 +48,5 @@
   "releaseTrack": "beta",
   "status": "active",
   "universalLink": "https://novelfrance.fr",
-  "version": "1.0.8"
+  "version": "1.0.9"
 }

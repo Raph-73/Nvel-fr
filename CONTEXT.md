@@ -7,7 +7,7 @@
 
 | Module (`id` / `familyID`) | Site | Version | Type de contenu | Transport |
 |---|---|---|---|---|
-| `novelfrance` / `ney73.novelfrance` (dossier `modules/novelfrance`) | https://novelfrance.fr | 1.0.8 | `text` | API JSON (`/api/...`) via `fetchv2` |
+| `novelfrance` / `novelfrance` (dossier `modules/novelfrance`) | https://novelfrance.fr | 1.0.9 | `text` | API JSON (`/api/...`) via `fetchv2` |
 | `noveldelaube-v1` / `noveldelaube-v1` (dossier `modules/noveldelaube`) | https://noveldelaube.com | 0.3.3 | `text` | HTML parsé via `fetchv2` (cartes, JSON-LD, données flight Next.js) |
 
 Les dossiers des 43 autres modules du dépôt d'origine ont été supprimés : seuls
@@ -50,12 +50,11 @@ voir `modules/<slug>/manifest.json` (identité, capacités, hôtes, limites).
   (l'URL) ; un slug nu reste le slug. La Bibliothèque, l'écran titre et le lecteur
   gardent ainsi la même clé.
 - `extractText` renvoie `{ title, content }` (forme des modules texte officiels).
-- `familyID` = `ney73.novelfrance` ; l'`id` reste `novelfrance` et `legacyIDs`
-  est conservé. Évite la collision avec l'ancien module officiel retiré
-  `novelfrance` (0.4.2, même `id`) : l'appli réserve un emplacement par
-  `familyID` et résout certaines lignes de Bibliothèque par famille. Effet de
-  bord possible : cache de chapitres et progression de lecture Android indexés
-  par l'ancien `familyID` peuvent se réinitialiser.
+- `familyID` = `novelfrance` et `id` = `novelfrance` : reprend l'emplacement
+  de l'ancien module officiel retiré et résout les lignes de Bibliothèque
+  enregistrées avec l'identifiant source `novelfrance` (chemin `jb7.c` de
+  l'appli). `legacyIDs` conserve `novelfrance`, `ney73.novelfrance` (familyID
+  des versions 1.0.7 et 1.0.8) et `ney73.nvl-fr` (id d'origine).
 
 ### Spécificités Novel de l'aube (`noveldelaube-v1`)
 - Pas d'API : tout est extrait du HTML (cartes `kado_project`, secours

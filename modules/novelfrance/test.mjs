@@ -542,8 +542,8 @@ test("NovelFrance manifest pins the entry and a valid neutral PNG icon", async (
   const sha256 = (bytes) => createHash("sha256").update(bytes).digest("hex");
 
   assert.equal(manifest.id, "novelfrance");
-  assert.equal(manifest.familyID, "ney73.novelfrance");
-  assert.deepEqual(Array.from(manifest.legacyIDs), ["ney73.nvl-fr"]);
+  assert.equal(manifest.familyID, "novelfrance");
+  assert.deepEqual(Array.from(manifest.legacyIDs), ["novelfrance", "ney73.novelfrance", "ney73.nvl-fr"]);
   assert.equal(manifest.entry.path, "modules/novelfrance/index.js");
   assert.equal(manifest.entry.sha256, sha256(entry));
   assert.equal(manifest.icon.path, "modules/novelfrance/icon.png");
