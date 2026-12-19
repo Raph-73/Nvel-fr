@@ -80,10 +80,15 @@ test("NovelDeLAube discovery, search, details, chapters and text match expected.
     plain(await module.extractChapters("https://www.noveldelaube.com/notre_catalogue/Fixture_Dawn_A")),
     expected.chapters,
   );
-  assert.equal(
-    await module.extractText("https://noveldelaube.com/notre_catalogue/Fixture_Dawn_A/tome_1/chapitre-un"),
-    expected.text,
+  assert.deepEqual(
+    plain(await module.extractText("https://noveldelaube.com/notre_catalogue/Fixture_Dawn_A/tome_1/chapitre-un")),
+    { title: "Fixture Dawn A - Tome 1 : Chapitre Un", content: expected.text },
   );
+  // A URL identifier is handed back unchanged, so stored Library keys stay valid.
+  const fromURL = await module.extractDetails("https://noveldelaube.com/notre_catalogue/Fixture_Dawn_A");
+  assert.equal(fromURL.id, "https://noveldelaube.com/notre_catalogue/Fixture_Dawn_A");
+  assert.equal(fromURL.href, "https://noveldelaube.com/notre_catalogue/Fixture_Dawn_A");
+  assert.deepEqual(plain(await module.extractChapters(fromURL.id)), expected.chapters);
 });
 
 test("NovelDeLAube rejects unsafe, empty, challenge and invalid inputs", async () => {
@@ -288,10 +293,41 @@ test("NovelDeLAube extracts live NovelParagraph chapters and never returns the 4
   const text = await module.extractText(
     "https://noveldelaube.com/notre_catalogue/Fixture_Dawn_A/tome_1/chapitre-live",
   );
-  assert.ok(text.includes("-Il retient son souffle."), "live NovelParagraph text expected");
-  assert.ok(text.includes("Et ainsi commença l'histoire."), "all live paragraphs expected");
-  assert.ok(!text.includes("autre dimension"), "embedded 404 template must be filtered");
-  assert.ok(!text.includes("Cette page n'existe pas"), "embedded 404 line must be filtered");
+  assert.ok(text.title.length > 0, "chapter title expected");
+  assert.ok(text.content.includes("-Il retient son souffle."), "live NovelParagraph text expected");
+  assert.ok(text.content.includes("Et ainsi commença l'histoire."), "all live paragraphs expected");
+  assert.ok(!text.content.includes("autre dimension"), "embedded 404 template must be filtered");
+  assert.ok(!text.content.includes("Cette page n'existe pas"), "embedded 404 line must be filtered");
+});
+
+test("NovelDeLAube resolves original creations from a bare slug and keeps URL identities", async () => {
+  const novel = await fixture("novel.html");
+  const chapter = await fixture("chapter.html");
+  const calls = [];
+  const module = await load(async (url) => {
+    const parsed = new URL(url);
+    calls.push(parsed.pathname);
+    if (parsed.pathname === "/notre_catalogue/Fixture_Original") {
+      return response("<!DOCTYPE html><html><head><title>404 - Page introuvable</title></head><body>404</body></html>", 404);
+    }
+    if (parsed.pathname === "/creations_originales/Fixture_Original") return response(novel);
+    if (parsed.pathname === "/creations_originales/Fixture_Original/tome_1/chapitre-un") return response(chapter);
+    throw new Error(`Unexpected URL: ${url}`);
+  });
+
+  const details = await module.extractDetails("Fixture_Original");
+  assert.equal(details.id, "Fixture_Original");
+  assert.equal(details.href, "https://noveldelaube.com/creations_originales/Fixture_Original");
+  assert.ok(calls.includes("/notre_catalogue/Fixture_Original"), "catalogue path is tried first");
+  assert.ok(calls.includes("/creations_originales/Fixture_Original"), "originals path is the fallback");
+  const chapters = await module.extractChapters("Fixture_Original");
+  assert.ok(chapters.length > 0, "original chapters expected");
+
+  const text = await module.extractText(
+    "https://noveldelaube.com/creations_originales/Fixture_Original/tome_1/chapitre-un",
+  );
+  assert.equal(text.title, "Fixture Dawn A - Tome 1 : Chapitre Un");
+  assert.ok(text.content.includes("Premier paragraphe de fixture."));
 });
 
 test("NovelDeLAube fails closed on soft-404 chapter pages instead of returning 404 text", async () => {

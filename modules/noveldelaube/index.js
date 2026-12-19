@@ -65,6 +65,9 @@
   }
   const detailsCache = new Map();
   const chaptersCache = new Map();
+  // Slugs proven to live under /creations_originales/ (feed rows hand bare
+  // slugs, which carry no path).
+  const originalSlugs = new Set();
 
   function sleep(milliseconds) {
     return new Promise((resolve) => {
@@ -154,8 +157,44 @@
 
   function novelPageURL(value) {
     const slug = normalizeNovelSlug(value);
-    if (String(value).includes(ORIGINALS_PATH)) return `${BASE_URL}${ORIGINALS_PATH}/${slug}`;
+    if (String(value).includes(ORIGINALS_PATH) || originalSlugs.has(slug.toLowerCase())) {
+      return `${BASE_URL}${ORIGINALS_PATH}/${slug}`;
+    }
     return novelURL(slug);
+  }
+
+  // The identity we hand back must match what the caller stored: the Library,
+  // the title screen and the reader key their rows by it. A caller that passes
+  // a novel URL gets that URL back; a caller that passes the bare slug keeps
+  // the slug.
+  function novelIdentity(value, slug) {
+    const input = typeof value === "string" ? value.trim() : "";
+    if (!input) return slug;
+    if (/^(?:https?:)?\/\//i.test(input) || /^(?:www\.)?noveldelaube\.com(?:\/|$)/i.test(input)) {
+      const candidate = input.startsWith("//") ? `https:${input}`
+        : /^[a-z][a-z0-9+.-]*:\/\//i.test(input) ? input : `https://${input}`;
+      const absolute = absoluteURL(candidate);
+      if (absolute) return absolute;
+    }
+    return slug;
+  }
+
+  async function fetchNovelPage(id) {
+    const slug = normalizeNovelSlug(id);
+    const pageURL = novelPageURL(id);
+    try {
+      return { slug, pageURL, html: await requestHTML(pageURL) };
+    } catch (error) {
+      const originalURL = `${BASE_URL}${ORIGINALS_PATH}/${slug}`;
+      // "Créations originales" pages live under /creations_originales/, but a
+      // bare slug identifier carries no path: retry there once before failing.
+      if (pageURL !== originalURL && /HTTP 404/.test(String(error && error.message))) {
+        const html = await requestHTML(originalURL);
+        originalSlugs.add(slug.toLowerCase());
+        return { slug, pageURL: originalURL, html };
+      }
+      throw error;
+    }
   }
 
   function normalizeChapterReference(value) {
@@ -176,7 +215,7 @@
         return segment;
       }
     });
-    if (segments.length < 3 || segments[0] !== "notre_catalogue") {
+    if (segments.length < 3 || (segments[0] !== "notre_catalogue" && segments[0] !== "creations_originales")) {
       throw new Error("NovelDeLAube identifier is not a chapter URL.");
     }
     const novelSlug = segments[1];
@@ -518,10 +557,13 @@
 
   async function extractDetails(id) {
     const slug = normalizeNovelSlug(id);
+    const identity = novelIdentity(id, slug);
     const cacheKey = slug.toLowerCase();
-    if (detailsCache.has(cacheKey)) return detailsCache.get(cacheKey);
-    const pageURL = novelPageURL(id);
-    const html = await requestHTML(pageURL);
+    if (detailsCache.has(cacheKey)) {
+      const cached = detailsCache.get(cacheKey);
+      return identity === slug ? cached : { ...cached, id: identity };
+    }
+    const { html, pageURL } = await fetchNovelPage(id);
     const pageTitle = cleanText((html.match(/<title>([\s\S]*?)<\/title>/i) || [])[1] || "")
       .replace(/\s*[|-]\s*Novel de l'Aube.*$/i, "")
       .replace(/^📕\s*/, "");
@@ -559,7 +601,7 @@
       language: "fr",
     };
     detailsCache.set(cacheKey, details);
-    return details;
+    return identity === slug ? details : { ...details, id: identity };
   }
 
   function parseTomeChapters(html, pageURL) {
@@ -641,8 +683,8 @@
     const slug = normalizeNovelSlug(id);
     const cacheKey = slug.toLowerCase();
     if (chaptersCache.has(cacheKey)) return chaptersCache.get(cacheKey);
-    const pageURL = novelPageURL(id);
     await extractDetails(id);
+    const pageURL = novelPageURL(id);
     const html = await requestHTML(pageURL);
     const parsed = parseTomeChapters(html, pageURL);
     if (parsed.length === 0) throw new Error("NovelDeLAube returned no chapter list.");
@@ -764,8 +806,22 @@
       .test(String(html || ""));
   }
 
+  function chapterHeading(html, reference) {
+    const source = String(html || "");
+    const heading = source.match(/class=(['"])[^'"]*chapter-heading-title[^'"]*\1[^>]*>([\s\S]*?)<\/(?:div|h[1-6]|p|span)>/i);
+    let title = heading ? cleanText(heading[2]) : "";
+    if (!title) {
+      title = cleanText((source.match(/<title>([\s\S]*?)<\/title>/i) || [])[1] || "")
+        .replace(/\s*[|-]\s*Novel de l['’]Aube.*$/i, "")
+        .replace(/^📕\s*/, "")
+        .trim();
+    }
+    return title || reference.chapterSlug;
+  }
+
   async function extractText(reference) {
     const ref = normalizeChapterReference(reference);
+    if (ref.href.includes(ORIGINALS_PATH)) originalSlugs.add(ref.novelSlug.toLowerCase());
     await extractDetails(ref.novelSlug);
     const html = await requestHTML(ref.href);
     if (!html.includes(ref.chapterSlug)) throw new Error("NovelDeLAube returned mismatched chapter content.");
@@ -789,7 +845,9 @@
     if (new TextEncoder().encode(content).byteLength > MAX_TEXT_BYTES) {
       throw new Error("NovelDeLAube chapter text exceeds the app size limit.");
     }
-    return content;
+    // Official text modules return { title, content }: the reader shows the
+    // title and reads the content.
+    return { title: chapterHeading(html, ref), content };
   }
 
   const handlers = { searchResults, extractDetails, extractChapters, extractText, discoveryHome, discoveryFeed };

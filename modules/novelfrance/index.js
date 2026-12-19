@@ -735,14 +735,41 @@
     return listingPage(feed, page);
   }
 
+  // The identity we hand back must match what the caller stored: the Library,
+  // the title screen and the reader key their rows by it. A caller that passes
+  // a novel URL (a Library row saved as a URL) gets that URL back; a caller
+  // that passes the bare slug keeps the slug.
+  function novelIdentity(value, slug) {
+    const input = unwrapIdentifier(value);
+    if (!input) return slug;
+    if (/^(?:https?:)?\/\//i.test(input) || /^(?:www\.)?novelfrance\.fr(?:\/|$)/i.test(input)) {
+      const candidate = input.startsWith("//") ? `https:${input}`
+        : /^[a-z][a-z0-9+.-]*:\/\//i.test(input) ? input : `https://${input}`;
+      const absolute = absoluteURL(candidate);
+      if (absolute) return absolute;
+    }
+    return slug;
+  }
+
   async function extractDetails(id) {
     const slug = normalizeNovelSlug(id);
+    const identity = novelIdentity(id, slug);
+    rememberSlug(slug);
+    let details;
     if (detailsCache.has(slug)) {
       lastNovelSlug = slug;
-      return detailsCache.get(slug);
+      details = detailsCache.get(slug);
+      return identity === slug ? details : { ...details, id: identity };
     }
-    rememberSlug(slug);
-    if (detailsLoads.has(slug)) return detailsLoads.get(slug);
+    if (detailsLoads.has(slug)) {
+      const pending = detailsLoads.get(slug);
+      try {
+        details = await pending;
+      } finally {
+        if (detailsLoads.get(slug) === pending) detailsLoads.delete(slug);
+      }
+      return identity === slug ? details : { ...details, id: identity };
+    }
     const load = (async () => {
       const novel = await requestJSON(`${API_URL}/novels/${encodeURIComponent(slug)}`);
       if (!novel || String(novel.slug || "").toLowerCase() !== slug) throw new Error("NovelFrance returned mismatched novel details.");
@@ -774,10 +801,11 @@
     })();
     detailsLoads.set(slug, load);
     try {
-      return await load;
+      details = await load;
     } finally {
-      detailsLoads.delete(slug);
+      if (detailsLoads.get(slug) === load) detailsLoads.delete(slug);
     }
+    return identity === slug ? details : { ...details, id: identity };
   }
 
   function normalizedChapter(chapter, slug) {
@@ -928,7 +956,11 @@
       .filter(Boolean);
     const content = paragraphs.join("\n\n").trim();
     if (!content) throw new Error("NovelFrance chapter text was empty.");
-    return content;
+    // Official text modules return { title, content }: the reader shows the
+    // title and reads the content.
+    const number = Number(chapter.chapterNumber);
+    const title = cleanText(chapter.title) || (Number.isFinite(number) ? `Chapter ${number}` : "Chapter");
+    return { title, content };
   }
 
   const handlers = { searchResults, extractDetails, extractChapters, extractText, discoveryHome, discoveryFeed };

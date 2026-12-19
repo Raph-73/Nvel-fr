@@ -93,6 +93,8 @@ test("NovelFrance reads safe details, ordered free chapters, and non-empty text"
   assert.equal(details.cover, details.image);
   assert.equal(details.poster, details.image);
   assert.equal(details.thumbnail, details.image);
+  // A URL identifier is handed back unchanged, so stored Library keys stay valid.
+  assert.equal(details.id, "https://novelfrance.fr/novel/fixture-safe");
   const chapters = await module.extractChapters(details.id);
   assert.deepEqual(JSON.parse(JSON.stringify(chapters.map(({ number, title }) => ({ number, title })))), [
     { number: 1, title: "Arrival" },
@@ -106,7 +108,10 @@ test("NovelFrance reads safe details, ordered free chapters, and non-empty text"
     language: "fr",
   });
   const text = await module.extractText(chapters[0].id);
-  assert.equal(text, "The first fixture paragraph.\n\nThe second fixture paragraph.");
+  assert.deepEqual(JSON.parse(JSON.stringify(text)), {
+    title: "Arrival",
+    content: "The first fixture paragraph.\n\nThe second fixture paragraph.",
+  });
 });
 
 test("NovelFrance fails closed for unsafe or incomplete safety metadata and locked text", async () => {
@@ -287,7 +292,8 @@ test("NovelFrance accepts library identifiers and loads paginated chapter lists 
   assert.equal(chapterCalls().length, 5);
 
   const detailsAgain = await module.extractDetails("https://novelfrance.fr/novel/fixture-safe#about");
-  assert.equal(detailsAgain.id, "fixture-safe");
+  assert.equal(detailsAgain.id, "https://novelfrance.fr/novel/fixture-safe");
+  assert.equal(detailsAgain.href, "https://novelfrance.fr/novel/fixture-safe");
   const uuid = "550e8400-e29b-41d4-a716-446655440000";
   assert.equal((await module.extractChapters(uuid)).length, total);
   assert.equal((await module.extractChapters(`ney73.nvl-fr|fixture-safe|${uuid}`)).length, total);
@@ -497,7 +503,11 @@ test("NovelFrance accepts tolerant library keys and chapter references", async (
     "https%3A%2F%2Fnovelfrance.fr%2Fnovel%2Ffixture-safe%2Fchapter-1",
     JSON.stringify({ id: "https://novelfrance.fr/novel/fixture-safe/chapter-1" }),
   ]) {
-    assert.equal(await module.extractText(reference), expectedText, reference);
+    assert.deepEqual(
+      JSON.parse(JSON.stringify(await module.extractText(reference))),
+      { title: "Arrival", content: expectedText },
+      reference,
+    );
   }
   await assert.rejects(() => module.extractText("https://evil.example/novel/fixture-safe/chapter-1"), /host|URL/i);
   await assert.rejects(() => module.extractText("https://novelfrance.fr/autre/route/chapter-1"), /invalid|not a chapter URL/i);

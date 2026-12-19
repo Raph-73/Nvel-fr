@@ -7,8 +7,8 @@
 
 | Module (`id` / `familyID`) | Site | Version | Type de contenu | Transport |
 |---|---|---|---|---|
-| `novelfrance` / `novelfrance` (dossier `modules/novelfrance`) | https://novelfrance.fr | 1.0.5 | `text` | API JSON (`/api/...`) via `fetchv2` |
-| `noveldelaube-v1` / `noveldelaube-v1` (dossier `modules/noveldelaube`) | https://noveldelaube.com | 0.3.0 | `text` | HTML parsé via `fetchv2` (cartes, JSON-LD, données flight Next.js) |
+| `novelfrance` / `novelfrance` (dossier `modules/novelfrance`) | https://novelfrance.fr | 1.0.6 | `text` | API JSON (`/api/...`) via `fetchv2` |
+| `noveldelaube-v1` / `noveldelaube-v1` (dossier `modules/noveldelaube`) | https://noveldelaube.com | 0.3.2 | `text` | HTML parsé via `fetchv2` (cartes, JSON-LD, données flight Next.js) |
 
 Les dossiers des 43 autres modules du dépôt d'origine ont été supprimés : seuls
 les modules listés dans `index.json` sont visibles par l'appli. Détail par module :
@@ -33,6 +33,11 @@ voir `modules/<slug>/manifest.json` (identité, capacités, hôtes, limites).
 - Filtre de sécurité : seuls les marqueurs sexuels explicites bloquent
   (`porn`, `hentai`, `smut`, `explicit`, `erotica`…), jamais les tags grand public
   (`Mature`, `Harem`, `Ecchi`, `Yaoi`, `Yuri`…).
+- Identité rendue par `extractDetails` : un identifiant fourni sous forme d'URL de
+  roman (ex. ligne de Bibliothèque enregistrée avec l'URL) est renvoyé tel quel
+  (l'URL) ; un slug nu reste le slug. La Bibliothèque, l'écran titre et le lecteur
+  gardent ainsi la même clé.
+- `extractText` renvoie `{ title, content }` (forme des modules texte officiels).
 
 ### Spécificités Novel de l'aube (`noveldelaube-v1`)
 - Pas d'API : tout est extrait du HTML (cartes `kado_project`, secours
@@ -45,8 +50,13 @@ voir `modules/<slug>/manifest.json` (identité, capacités, hôtes, limites).
 - Chapitres : préfixés `Tome X - …` (titres `Tome N` parsés, sinon détecteur :
   `Prologue`/`Chapitre 1` après `Postface`/`Épilogue`/`Bonus`, ou numéros qui
   redémarrent). Pages `illustrations` exclues (pas de texte).
+- Créations originales : un slug nu est cherché sous `/notre_catalogue/`, puis
+  (si 404) sous `/creations_originales/` ; les URL de chapitres
+  `/creations_originales/...` sont acceptées.
+- Identité rendue par `extractDetails` : une URL de roman fournie en entrée est
+  renvoyée telle quelle ; un slug nu reste le slug.
 - Texte : paragraphes `<p>` des données flight, plus longue séquence retenue,
-  mentions boilerplate écartées, plafond 1 Mio.
+  mentions boilerplate écartées, plafond 1 Mio ; renvoie `{ title, content }`.
 - Alias d'affichage : `TITLE_ALIASES` (ex. "Saijo no Osewa" → "Rich Girl Caretaker").
 - Sécurité : échec silencieux (listes vides) sur les parcours Browse/Recherche ;
   échec strict sur détails/chapitres/texte (identifiants, hôtes, challenges,

@@ -21,7 +21,7 @@
   "contractVersion": 1,
   "entry": {
     "path": "modules/noveldelaube/index.js",
-    "sha256": "819fb9a36b4989e5942f7d2a7b693d9d40b53707dec62599eff8f8d4720bba98"
+    "sha256": "6a2f5c54b016b0e9ab2e1c48f97b86f859d02be5b293201fb0093db31501162a"
   },
   "familyID": "noveldelaube-v1",
   "icon": {
@@ -43,5 +43,5 @@
   "releaseTrack": "beta",
   "status": "active",
   "universalLink": "https://noveldelaube.com",
-  "version": "0.3.1"
+  "version": "0.3.2"
 }
