@@ -178,6 +178,33 @@ test("NovelFrance excludes premium chapters and rejects malformed chapter pagina
   await assert.rejects(() => badHasMoreModule.extractChapters("fixture-safe"), /pagination metadata was invalid/i);
 });
 
+test("NovelFrance skips chapters with unproven free status instead of failing the list", async () => {
+  const details = await fixture("details.json");
+  const chapters = {
+    chapters: [
+      { id: "c1", slug: "chapter-1", chapterNumber: 1, title: "Free", isPremium: false, freeAt: null },
+      { id: "c2", slug: "chapter-2", chapterNumber: 2, title: "Unknown" },
+      { id: "c3", slug: "chapter-3", chapterNumber: 3, title: "Premium", isPremium: true, freeAt: null },
+      { id: "c4", slug: "chapter-4", chapterNumber: 4, title: "Locked", isPremium: false, freeAt: "2027-01-01T00:00:00Z" },
+      { id: "c5", slug: "chapter-5", chapterNumber: 5, title: "Free again", isPremium: false, freeAt: null },
+    ],
+    total: 5,
+    skip: 0,
+    take: 100,
+    order: "asc",
+    search: null,
+    hasMore: false,
+  };
+  const module = await load(async (url) => {
+    const parsed = new URL(url);
+    if (parsed.pathname === "/api/novels/fixture-safe") return response(details);
+    if (parsed.pathname === "/api/chapters/fixture-safe") return response(JSON.stringify(chapters));
+    throw new Error(`Unexpected URL: ${url}`);
+  });
+  const list = await module.extractChapters("fixture-safe");
+  assert.deepEqual(Array.from(list, (chapter) => chapter.number), [1, 5]);
+});
+
 test("NovelFrance accepts library identifiers and loads paginated chapter lists four pages at a time", async () => {
   const details = await fixture("details.json");
   const chapter = (number) => ({
@@ -374,10 +401,10 @@ test("NovelFrance bounds stalled bridge calls and recovers a shared reload", asy
   const chapter = await fixture("chapter.json");
   // Scales every timer down so the 10 s / 45 s bounds finish in milliseconds.
   const fastTimers = {
-    // Per-request, retry and deadline waits: 5 ms; the 45 s list deadline: 2 s.
+    // Per-request, retry and deadline waits: 5 ms; the 25 s list deadline: 2 s.
     setTimeout: (handler, milliseconds) => setTimeout(
       handler,
-      Number(milliseconds) >= 40000 ? 2000 : Math.min(Number(milliseconds) || 0, 5),
+      Number(milliseconds) >= 20000 ? 2000 : Math.min(Number(milliseconds) || 0, 5),
     ),
     clearTimeout,
   };
@@ -449,6 +476,11 @@ test("NovelFrance accepts tolerant library keys and chapter references", async (
     assert.equal((await module.extractDetails(identifier)).id, "fixture-safe", String(identifier));
   }
   assert.equal(chapterCalls(), 1);
+  // A bare chapter slug must not be fetched as a novel slug nor replace the
+  // last remembered novel slug.
+  assert.equal((await module.extractChapters("chapter-1")).length, 2);
+  assert.equal((await module.extractDetails("chapter-3-les-ficelles-du-destin")).id, "fixture-safe");
+  assert.equal(chapterCalls(), 1);
 
   const expectedText = "The first fixture paragraph.\n\nThe second fixture paragraph.";
   for (const reference of [
@@ -477,6 +509,8 @@ test("NovelFrance accepts tolerant library keys and chapter references", async (
     throw new Error("Unexpected network call");
   });
   await assert.rejects(() => fresh.extractText("chapter-1"), /identifier is invalid/i);
+  await assert.rejects(() => fresh.extractDetails("chapter-3-les-ficelles-du-destin"), /identifier is invalid/i);
+  await assert.rejects(() => fresh.extractChapters("chapter-1"), /identifier is invalid/i);
   await assert.rejects(() => fresh.extractDetails(""), /identifier is invalid/i);
   assert.equal(freshCalls, 0);
 });

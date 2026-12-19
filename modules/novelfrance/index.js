@@ -43,13 +43,16 @@
   // cancelled native request) must not keep the chapter screen loading
   // forever. Every wait is bounded so the app always gets an answer.
   const REQUEST_TIMEOUT_MS = 10000;
-  const CHAPTERS_DEADLINE_MS = 45000;
+  // Stay inside the manifest timeout (30 s): the app gets a real error before
+  // its own native limit can cut the call and leave the screen loading.
+  const CHAPTERS_DEADLINE_MS = 25000;
   const EDITION_TOKENS = new Set([
     "default", "original", "main", "none", "null", "undefined",
     "fr", "en", "ja", "ko", "zh", "es", "pt", "it", "de", "ru",
   ]);
   const RETRYABLE_STATUS = new Set([403, 408, 425, 429, 500, 502, 503, 504]);
-  const NOVEL_SLUG_PATTERN = /^[a-z0-9][a-z0-9-]{1,180}$/i;
+  // A novel slug never starts with "chapter-": those are chapter slugs.
+  const NOVEL_SLUG_PATTERN = /^(?!chapter-)[a-z0-9][a-z0-9-]{1,180}$/i;
   const CHAPTER_SLUG_PATTERN = /^[a-z0-9][a-z0-9-]{0,180}$/i;
   const DEFAULT_HEADERS = {
     Accept: "application/json",
@@ -293,7 +296,9 @@
       return normalizeNovelSlug(typed[1]);
     }
     const base = input.split(/[?#]/, 1)[0].trim();
-    if (OPAQUE_LIBRARY_ID.test(base)) {
+    // Opaque Library keys and bare chapter slugs ("chapter-12") cannot name a
+    // novel and must never be remembered as the last novel slug.
+    if (OPAQUE_LIBRARY_ID.test(base) || /^chapter-/i.test(base)) {
       if (lastNovelSlug) return lastNovelSlug;
       throw new Error("NovelFrance identifier is invalid.");
     }
@@ -777,10 +782,10 @@
 
   function normalizedChapter(chapter, slug) {
     if (!chapter || typeof chapter !== "object") return null;
-    if (typeof chapter.isPremium !== "boolean" || !Object.prototype.hasOwnProperty.call(chapter, "freeAt")) {
-      throw new Error("NovelFrance chapter safety metadata is missing.");
-    }
-    if (chapter.isPremium || chapter.freeAt !== null) return null;
+    // Only chapters proven free are exposed. A chapter with missing or
+    // unexpected safety fields is skipped: one odd row must never fail the
+    // whole chapter list.
+    if (chapter.isPremium !== false || chapter.freeAt !== null) return null;
     const number = Number(chapter.chapterNumber);
     const chapterSlug = String(chapter.slug || "").trim().toLowerCase();
     const title = cleanText(chapter.title);
