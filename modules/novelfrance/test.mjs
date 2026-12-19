@@ -89,11 +89,22 @@ test("NovelFrance reads safe details, ordered free chapters, and non-empty text"
   const details = await module.extractDetails("https://novelfrance.fr/novel/fixture-safe");
   assert.equal(details.title, "Fixture Safe Novel");
   assert.deepEqual(Array.from(details.genres), ["Aventure", "Magie"]);
+  assert.equal(details.status, "Ongoing");
+  assert.equal(details.cover, details.image);
+  assert.equal(details.poster, details.image);
+  assert.equal(details.thumbnail, details.image);
   const chapters = await module.extractChapters(details.id);
   assert.deepEqual(JSON.parse(JSON.stringify(chapters.map(({ number, title }) => ({ number, title })))), [
     { number: 1, title: "Arrival" },
     { number: 3, title: "Lessons" },
   ]);
+  assert.deepEqual(JSON.parse(JSON.stringify(chapters[0])), {
+    id: "https://novelfrance.fr/novel/fixture-safe/chapter-1",
+    href: "https://novelfrance.fr/novel/fixture-safe/chapter-1",
+    number: 1,
+    title: "Arrival",
+    language: "fr",
+  });
   const text = await module.extractText(chapters[0].id);
   assert.equal(text, "The first fixture paragraph.\n\nThe second fixture paragraph.");
 });
@@ -167,7 +178,7 @@ test("NovelFrance excludes premium chapters and rejects malformed chapter pagina
   await assert.rejects(() => badHasMoreModule.extractChapters("fixture-safe"), /pagination metadata was invalid/i);
 });
 
-test("NovelFrance accepts library chapter URLs and loads paginated chapter lists two pages at a time", async () => {
+test("NovelFrance accepts library identifiers and loads paginated chapter lists four pages at a time", async () => {
   const details = await fixture("details.json");
   const chapter = (number) => ({
     id: `fixture-chapter-${number}-id`,
@@ -186,11 +197,14 @@ test("NovelFrance accepts library chapter URLs and loads paginated chapter lists
     search: null,
     hasMore: skip + 100 < total,
   }));
-  const pages = {
-    0: page(0, 250, Array.from({ length: 100 }, (_, index) => chapter(index + 1))),
-    100: page(100, 250, Array.from({ length: 100 }, (_, index) => chapter(index + 101))),
-    200: page(200, 250, [chapter(201), chapter(202), chapter(202)]),
-  };
+  const total = 450;
+  const pages = {};
+  for (let skip = 0; skip < total; skip += 100) {
+    const count = Math.min(100, total - skip);
+    const rows = Array.from({ length: count }, (_, index) => chapter(skip + index + 1));
+    if (skip === 400) rows[count - 1] = chapter(total);
+    pages[skip] = page(skip, total, rows);
+  }
   const calls = [];
   let active = 0;
   let maxActive = 0;
@@ -210,17 +224,52 @@ test("NovelFrance accepts library chapter URLs and loads paginated chapter lists
   });
 
   const chapters = await module.extractChapters("https://novelfrance.fr/novel/fixture-safe/chapter-1");
-  assert.equal(chapters.length, 202);
+  assert.equal(chapters.length, total);
   assert.equal(chapters[0].id, "https://novelfrance.fr/novel/fixture-safe/chapter-1");
-  assert.equal(chapters[201].number, 202);
-  assert.equal(maxActive, 2);
+  assert.equal(chapters[total - 1].number, total);
+  assert.equal(maxActive, 4);
   const chapterCalls = () => calls.filter((url) => new URL(url).pathname === "/api/chapters/fixture-safe");
-  assert.equal(chapterCalls().length, 3);
-  assert.deepEqual(chapterCalls().map((url) => new URL(url).searchParams.get("skip")).sort(), ["0", "100", "200"]);
+  assert.equal(chapterCalls().length, 5);
+  assert.deepEqual(chapterCalls().map((url) => new URL(url).searchParams.get("skip")).sort(), ["0", "100", "200", "300", "400"]);
 
-  const cached = await module.extractChapters("fixture-safe");
-  assert.equal(cached.length, 202);
-  assert.equal(chapterCalls().length, 3);
+  // Every identifier shape a Library row or reader route can hand back must
+  // resolve to the same cached list without new network calls.
+  for (const identifier of [
+    "fixture-safe",
+    "https://www.novelfrance.fr/novel/fixture-safe/chapter-12?from=library#top",
+    "https%3A%2F%2Fnovelfrance.fr%2Fnovel%2Ffixture-safe",
+    "ney73.nvl-fr::fixture-safe",
+    "novelfrance:fixture-safe",
+    "novelfrance.fr/novel/fixture-safe",
+    "/novel/fixture-safe/chapter-1",
+    "fixture-safe/chapter-12",
+    "fixture-safe:chapter-12",
+    JSON.stringify({ id: "fixture-safe" }),
+    "\"fixture-safe\"",
+  ]) {
+    const result = await module.extractChapters(identifier);
+    assert.equal(result.length, total, identifier);
+  }
+  assert.equal(chapterCalls().length, 5);
+
+  const detailsAgain = await module.extractDetails("https://novelfrance.fr/novel/fixture-safe#about");
+  assert.equal(detailsAgain.id, "fixture-safe");
+  const uuid = "550e8400-e29b-41d4-a716-446655440000";
+  assert.equal((await module.extractChapters(uuid)).length, total);
+  assert.equal((await module.extractChapters(`ney73.nvl-fr|fixture-safe|${uuid}`)).length, total);
+  assert.equal((await module.extractDetails(uuid)).id, "fixture-safe");
+  assert.equal(chapterCalls().length, 5);
+  await assert.rejects(() => module.extractDetails("https://evil.example/novel/fixture-safe"), /host|identifier/i);
+  await assert.rejects(() => module.extractDetails("https://novelfrance.fr/autre/route"), /not a novel URL|identifier/i);
+
+  // A fresh runtime cannot map an opaque UUID and must not issue a bogus request.
+  let freshCalls = 0;
+  const fresh = await load(async () => {
+    freshCalls += 1;
+    throw new Error("Unexpected network call");
+  });
+  await assert.rejects(() => fresh.extractChapters(uuid), /identifier is invalid/i);
+  assert.equal(freshCalls, 0);
 });
 
 test("NovelFrance discovery lists popular and latest feeds with filtering and pagination", async () => {

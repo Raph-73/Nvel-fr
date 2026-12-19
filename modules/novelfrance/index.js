@@ -8,8 +8,30 @@
   // Long novels (3200+ chapters) need a bounded number of requests so the
   // chapter screen opens quickly, including when the app reloads it.
   const CHAPTER_PAGE_SIZE = 100;
-  const CHAPTER_FETCH_CONCURRENCY = 2;
+  // The manifest allows up to 4 concurrent requests. Four pages per round
+  // multiply by 4 the reading speed of 2000-3000 chapter novels so the
+  // Library reload finishes well before the app deadline.
+  const CHAPTER_FETCH_CONCURRENCY = 4;
   const MAX_CHAPTER_PAGES = 200;
+  const SOURCE_ID_PREFIXES = ["ney73.nvl-fr", "novelfrance"];
+  // Library rows are sometimes keyed by a local UUID or a composite key such as
+  // "<source>|<slug>|<uuid>". A UUID alone cannot identify a novel on the site,
+  // so the last validated novel of this runtime is used for that reload case.
+  const OPAQUE_LIBRARY_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+  let lastNovelSlug = "";
+  const STATUS_MAP = {
+    ongoing: "Ongoing",
+    publishing: "Ongoing",
+    completed: "Completed",
+    complete: "Completed",
+    finished: "Completed",
+    hiatus: "Hiatus",
+    paused: "On hold",
+    "on hold": "On hold",
+    cancelled: "Cancelled",
+    canceled: "Cancelled",
+    dropped: "Cancelled",
+  };
   const MAX_RESPONSE_BYTES = 8 * 1024 * 1024;
   const RETRYABLE_STATUS = new Set([403, 408, 425, 429, 500, 502, 503, 504]);
   const NOVEL_SLUG_PATTERN = /^[a-z0-9][a-z0-9-]{1,180}$/i;
@@ -111,25 +133,130 @@
     return `${novelURL(slug)}/${encodeURIComponent(chapterSlug)}`;
   }
 
+  function decodeSegment(segment) {
+    try {
+      return decodeURIComponent(segment);
+    } catch (_) {
+      return segment;
+    }
+  }
+
+  // Library rows can wrap the saved identifier in a plain string, a quoted
+  // string, a JSON object, a percent-encoded URL or a source-prefixed value.
+  // Unwrap these forms without ever trusting them as a request URL.
+  function unwrapIdentifier(value) {
+    let current = value;
+    for (let depth = 0; depth < 4; depth += 1) {
+      if (current && typeof current === "object" && !Array.isArray(current)) {
+        const next = [current.id, current.href, current.url, current.slug, current.key, current.value]
+          .find((candidate) => typeof candidate === "string" && candidate.trim());
+        if (!next) return "";
+        current = next;
+        continue;
+      }
+      if (typeof current !== "string") return "";
+      const text = current.trim();
+      if (!text) return "";
+      if ((text.startsWith('\"') && text.endsWith('\"')) || (text.startsWith("{") && text.endsWith("}"))) {
+        try {
+          const parsed = JSON.parse(text);
+          if (parsed !== current && (typeof parsed === "string" || (parsed && typeof parsed === "object"))) {
+            current = parsed;
+            continue;
+          }
+        } catch (_) {
+          // Not a JSON envelope; keep the raw text.
+        }
+      }
+      if (/%3a/i.test(text) && /%2f/i.test(text)) {
+        try {
+          const decoded = decodeURIComponent(text).trim();
+          if (decoded && decoded !== text) {
+            current = decoded;
+            continue;
+          }
+        } catch (_) {
+          // Not a percent-encoded URL; keep the raw text.
+        }
+      }
+      return text;
+    }
+    return "";
+  }
+
+  function slugFromURL(url) {
+    const segments = url.pathname.split("/").filter(Boolean).map(decodeSegment);
+    if (segments.length === 0) return "";
+    const first = segments[0].toLowerCase();
+    // /novel/<slug>[/<chapterSlug>]
+    if (first === "novel" && segments[1] && NOVEL_SLUG_PATTERN.test(segments[1])) {
+      return segments[1].toLowerCase();
+    }
+    // /api/novels/<slug> or /api/chapters/<slug>[/<chapterSlug>]
+    if (first === "api" && segments.length >= 3 && ["novels", "chapters"].includes(segments[1].toLowerCase()) &&
+      NOVEL_SLUG_PATTERN.test(segments[2])) {
+      return segments[2].toLowerCase();
+    }
+    // /<slug>/<chapterSlug> or /<slug>
+    if ((segments.length === 1 || (segments.length === 2 && /^chapter-[a-z0-9-]+$/i.test(segments[1]))) &&
+      first !== "api" && NOVEL_SLUG_PATTERN.test(segments[0])) {
+      return segments[0].toLowerCase();
+    }
+    return "";
+  }
+
   function normalizeNovelSlug(value) {
-    if (typeof value !== "string") throw new Error("NovelFrance identifier is invalid.");
-    const input = value.trim();
+    const input = unwrapIdentifier(value);
     if (!input) throw new Error("NovelFrance identifier is invalid.");
-    if (NOVEL_SLUG_PATTERN.test(input)) return input.toLowerCase();
+    const lowered = input.toLowerCase();
+    for (const prefix of SOURCE_ID_PREFIXES) {
+      for (const separator of ["::", ":", "/", "|"]) {
+        const head = prefix + separator;
+        if (lowered.startsWith(head)) {
+          const rest = input.slice(head.length).trim();
+          if (rest && rest.toLowerCase() !== lowered) return normalizeNovelSlug(rest);
+        }
+      }
+    }
+    const base = input.split(/[?#]/, 1)[0].trim();
+    if (OPAQUE_LIBRARY_ID.test(base)) {
+      if (lastNovelSlug) return lastNovelSlug;
+      throw new Error("NovelFrance identifier is invalid.");
+    }
+    if (NOVEL_SLUG_PATTERN.test(base)) return base.toLowerCase();
+    const parts = input.split(/[|,;]+/).map((part) => part.trim()).filter(Boolean);
+    if (parts.length > 1) {
+      const slugPart = parts.find((part) => NOVEL_SLUG_PATTERN.test(part) && !/^chapter-/i.test(part));
+      if (slugPart) return slugPart.toLowerCase();
+      if (parts.some((part) => OPAQUE_LIBRARY_ID.test(part)) && lastNovelSlug) return lastNovelSlug;
+    }
+    // Relative chapter reference such as "<slug>/chapter-12" or "<slug>:chapter-12".
+    const relativeChapter = base.match(/^([a-z0-9][a-z0-9-]{1,180})(?::+|\/)(?:chapter-[a-z0-9-]+)\/?$/i);
+    if (relativeChapter) return relativeChapter[1].toLowerCase();
+    let candidate = input;
+    if (candidate.startsWith("//")) candidate = `https:${candidate}`;
+    else if (!/^[a-z][a-z0-9+.-]*:\/\//i.test(candidate) && /^(?:www\.)?novelfrance\.fr(?:\/|$)/i.test(candidate)) {
+      candidate = `https://${candidate}`;
+    }
     let url;
     try {
-      url = new URL(input, BASE_URL);
+      url = new URL(candidate, BASE_URL);
     } catch (_) {
       throw new Error("NovelFrance identifier is invalid.");
     }
-    if (url.protocol !== "https:" || !allowedHost(url.hostname)) {
+    if (!["https:", "http:"].includes(url.protocol) || !allowedHost(url.hostname)) {
       throw new Error("NovelFrance identifier host or URL is not allowed.");
     }
-    // Library rows and reader navigation can hand back the novel URL or one
-    // of its chapter URLs; both resolve to the same novel slug.
-    const match = url.pathname.match(/^\/novel\/([a-z0-9][a-z0-9-]{1,180})(?:\/[a-z0-9][a-z0-9-]{0,180})?\/?$/i);
-    if (!match) throw new Error("NovelFrance identifier is not a novel URL.");
-    return match[1].toLowerCase();
+    // Library rows and reader navigation can hand back the novel URL, an API
+    // URL or one of its chapter URLs; all resolve to the same novel slug.
+    const slug = slugFromURL(url);
+    if (slug) return slug;
+    throw new Error("NovelFrance identifier is not a novel URL.");
+  }
+
+  function normalizeStatus(value) {
+    const raw = cleanText(value);
+    return STATUS_MAP[raw.toLowerCase()] || raw;
   }
 
   function normalizeChapterReference(value) {
@@ -294,17 +421,22 @@
       const genres = assertSafeNovel(novel);
       const href = novelURL(slug);
       const author = cleanText(novel.author);
+      const image = absoluteURL(novel.coverImage);
       return {
         id: slug,
         href,
         url: href,
         title,
         description: cleanText(novel.description),
-        image: absoluteURL(novel.coverImage),
+        image,
+        // Library and Continue Reading screens read different cover keys.
+        cover: image,
+        poster: image,
+        thumbnail: image,
         author,
         authors: author ? [author] : [],
         genres,
-        status: cleanText(novel.status),
+        status: normalizeStatus(novel.status),
         language: "fr",
       };
     } catch (_) {
@@ -450,7 +582,10 @@
 
   async function extractDetails(id) {
     const slug = normalizeNovelSlug(id);
-    if (detailsCache.has(slug)) return detailsCache.get(slug);
+    if (detailsCache.has(slug)) {
+      lastNovelSlug = slug;
+      return detailsCache.get(slug);
+    }
     if (detailsLoads.has(slug)) return detailsLoads.get(slug);
     const load = (async () => {
       const novel = await requestJSON(`${API_URL}/novels/${encodeURIComponent(slug)}`);
@@ -459,20 +594,26 @@
       const href = novelURL(slug);
       const author = cleanText(novel.author);
       const title = cleanText(novel.title);
+      const image = absoluteURL(novel.coverImage);
       const details = {
         id: slug,
         href,
         url: href,
         title,
         description: cleanText(novel.description),
-        image: absoluteURL(novel.coverImage),
+        image,
+        // Library and Continue Reading screens read different cover keys.
+        cover: image,
+        poster: image,
+        thumbnail: image,
         author,
         authors: author ? [author] : [],
         genres,
-        status: cleanText(novel.status),
+        status: normalizeStatus(novel.status),
         language: "fr",
       };
       detailsCache.set(slug, details);
+      lastNovelSlug = slug;
       return details;
     })();
     detailsLoads.set(slug, load);
@@ -494,14 +635,14 @@
     const title = cleanText(chapter.title);
     if (!Number.isFinite(number) || number < 0 || !CHAPTER_SLUG_PATTERN.test(chapterSlug) || !title) return null;
     const href = chapterURL(slug, chapterSlug);
+    // Keep only the documented chapter fields: the Library stores thousands
+    // of rows per novel and duplicated URL aliases bloat the bridge payload.
     return {
       id: href,
       href,
-      url: href,
       number,
       title,
       language: "fr",
-      isPremium: false,
     };
   }
 
@@ -532,29 +673,45 @@
       }
     };
     // Details validation and the first chapter page travel together, then the
-    // remaining pages are fetched in pairs (the manifest allows 2 concurrent
-    // requests) so a 3000+ chapter novel does not stall the chapter screen.
+    // remaining pages are fetched four at a time (the manifest allows 4
+    // concurrent requests) so a 3000+ chapter novel opens quickly, including
+    // when the Library reloads the list after a chapter.
     const [, first] = await Promise.all([extractDetails(slug), requestChapterPage(slug, 0)]);
     collect(first);
     const take = first.take;
-    let pageCount = 1;
+    let pagesFetched = 1;
     let nextSkip = first.skip + take;
+    let knownTotal = first.total;
     let lastHasMore = first.hasMore;
-    let remainingPages = Math.max(0, Math.ceil(first.total / take) - 1);
-    while (remainingPages > 0 || lastHasMore) {
-      const batchSize = Math.min(CHAPTER_FETCH_CONCURRENCY, Math.max(1, remainingPages));
-      if (pageCount + batchSize > MAX_CHAPTER_PAGES) throw new Error("NovelFrance chapter list exceeded the safety limit.");
-      const skips = Array.from({ length: batchSize }, (_, index) => nextSkip + index * take);
-      const payloads = await Promise.all(skips.map((skip) => requestChapterPage(slug, skip)));
+    const pending = [];
+    const fillPending = () => {
+      while (nextSkip < knownTotal) {
+        pending.push(nextSkip);
+        nextSkip += take;
+      }
+    };
+    fillPending();
+    while (pending.length > 0 || lastHasMore) {
+      if (pending.length === 0) {
+        // The total lagged behind hasMore; request the next page defensively.
+        pending.push(nextSkip);
+        nextSkip += take;
+      }
+      const batch = pending.splice(0, CHAPTER_FETCH_CONCURRENCY);
+      if (pagesFetched + batch.length > MAX_CHAPTER_PAGES) throw new Error("NovelFrance chapter list exceeded the safety limit.");
+      const payloads = await Promise.all(batch.map((skip) => requestChapterPage(slug, skip)));
+      let last = null;
+      let largestTotal = knownTotal;
       for (const payload of payloads) {
         if (payload.take !== take) throw new Error("NovelFrance chapter pagination metadata was inconsistent.");
         collect(payload);
+        largestTotal = Math.max(largestTotal, payload.total);
+        last = payload;
       }
-      pageCount += payloads.length;
-      const last = payloads[payloads.length - 1];
-      nextSkip = last.skip + last.take;
+      pagesFetched += payloads.length;
+      knownTotal = largestTotal;
       lastHasMore = last.hasMore;
-      remainingPages = Math.max(0, Math.ceil(last.total / take) - Math.ceil(nextSkip / take));
+      fillPending();
     }
     output.sort((left, right) => left.number - right.number || left.id.localeCompare(right.id));
     return output;
